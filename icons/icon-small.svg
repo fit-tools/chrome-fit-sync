@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <title>Fit Sync — small</title>
+  <!--
+    The toolbar variant, drawn on a 16-unit grid so every edge lands on a whole pixel at
+    16px and on an exact half at 32px. Downscaling icon.svg to 16 puts the 13/128 strokes
+    on fractional boundaries and the antialiasing turns "FIT" to mush; here the strokes are
+    a full 2px and the letters are proportionally wider to survive the size.
+  -->
+  <rect width="16" height="16" rx="3" fill="#101820"/>
+  <g fill="#FF6A13">
+    <!-- F -->
+    <rect x="2" y="4" width="2" height="8"/>
+    <rect x="2" y="4" width="4" height="2"/>
+    <rect x="2" y="7" width="3" height="2"/>
+    <!-- I -->
+    <rect x="7" y="4" width="2" height="8"/>
+    <!-- T -->
+    <rect x="10" y="4" width="4" height="2"/>
+    <rect x="11" y="4" width="2" height="8"/>
+  </g>
+</svg>

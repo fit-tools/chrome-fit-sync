@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Fit Sync — store icon</title>
+  <!--
+    Same mark as icon.svg, but the Chrome Web Store wants 96x96 of artwork centred in a
+    128x128 canvas with the remaining 16px per side left transparent. Scaling the whole
+    plate by 0.75 keeps the corner radius proportional.
+  -->
+  <g transform="translate(16 16) scale(0.75)">
+    <rect width="128" height="128" rx="28" fill="#101820"/>
+    <g fill="#FF6A13">
+      <rect x="17" y="42" width="13" height="44"/>
+      <rect x="17" y="42" width="30" height="13"/>
+      <rect x="17" y="59" width="24" height="12"/>
+      <rect x="57" y="42" width="13" height="44"/>
+      <rect x="81" y="42" width="30" height="13"/>
+      <rect x="89" y="42" width="13" height="44"/>
+    </g>
+  </g>
+</svg>

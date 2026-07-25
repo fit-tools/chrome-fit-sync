@@ -25,8 +25,7 @@ Connect's own "Export Original" button can.
 2. Open `chrome://extensions` and turn on **Developer mode** (top right).
 3. Click **Load unpacked** and select the repository folder — the one containing
    `manifest.json`, not `src/`.
-4. Pin it: puzzle-piece icon in the toolbar → pin **Fit Sync**. There is no custom icon yet,
-   so it shows the default placeholder.
+4. Pin it: puzzle-piece icon in the toolbar → pin **Fit Sync**.
 
 The extension is now installed but cannot do anything until you sign in to a destination.
 
@@ -108,6 +107,28 @@ await chrome.storage.local.clear();     // full reset, including the API key
 Disconnecting from the popup removes the API key and profile; **Done** clears the current
 batch. The key is also revocable from the device list in your freediver.club profile.
 
+## Icons
+
+The PNGs are generated from the SVGs with [`rsvg-convert`](https://formulae.brew.sh/formula/librsvg):
+
+```bash
+cd icons
+rsvg-convert -w 16  -h 16  icon-small.svg -o icon-16.png
+rsvg-convert -w 32  -h 32  icon-small.svg -o icon-32.png
+rsvg-convert -w 48  -h 48  icon.svg       -o icon-48.png
+rsvg-convert -w 128 -h 128 icon.svg       -o icon-128.png
+rsvg-convert -w 128 -h 128 store-icon.svg -o store-icon-128.png
+```
+
+Two sources on purpose. `icon.svg` has proportions that read well large; downscaled to 16px
+its strokes land on fractional pixels and antialiasing turns the letters to mush, so
+`icon-small.svg` redraws the same mark on a 16-unit grid with 2px strokes. The letterforms
+are rectangles rather than `<text>` — F, I and T are entirely rectilinear, so there is no
+font to be missing or substituted on whatever machine renders them.
+
+`store-icon-128.png` is for the listing only and is not packaged; the store wants 96×96 of
+artwork centred in a 128×128 canvas.
+
 ## Building the store package
 
 ```bash
@@ -128,6 +149,11 @@ Upload the zip, not the folder. `dist/` and the zip are gitignored.
 
 ```
 manifest.json
+icons/
+  icon.svg                source for 48 and 128
+  icon-small.svg          source for 16 and 32, drawn on a 16px grid
+  store-icon.svg          96x96 of art in a 128x128 canvas, for the listing only
+  *.png                   generated — see below
 src/
   config.js               environment switch, provider settings, Garmin params
   lib/

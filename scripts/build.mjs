@@ -47,6 +47,20 @@ for (const host of REQUIRED_HOSTS) {
 writeFileSync(join(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 cpSync(join(root, "src"), join(dist, "src"), { recursive: true });
 
+// --- icons: copy exactly what the manifest asks for ---
+
+// Derived from the manifest rather than copying icons/ wholesale, so the package never
+// carries the SVG sources or the store-listing icon, and a manifest that references a
+// missing file fails here instead of after upload.
+const iconPaths = new Set([
+  ...Object.values(manifest.icons ?? {}),
+  ...Object.values(manifest.action?.default_icon ?? {}),
+]);
+for (const iconPath of iconPaths) {
+  mkdirSync(join(dist, dirname(iconPath)), { recursive: true });
+  cpSync(join(root, iconPath), join(dist, iconPath));
+}
+
 // --- assert the build talks to production ---
 
 // Imported from dist, not src: the check has to see what actually ships.
@@ -72,7 +86,9 @@ for (const [id, settings] of Object.entries(config.providers)) {
 
 const zipName = `fit-sync-${manifest.version}.zip`;
 rmSync(join(root, zipName), { force: true });
-execFileSync("zip", ["-r", "-q", join(root, zipName), "manifest.json", "src"], { cwd: dist });
+execFileSync("zip", ["-r", "-q", join(root, zipName), "manifest.json", "src", "icons"], {
+  cwd: dist,
+});
 
 console.log(`Built ${zipName}`);
 console.log(`  version         ${manifest.version}`);

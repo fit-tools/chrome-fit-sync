@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Fit Sync</title>
+  <!--
+    The letterforms are rectangles, not <text>. F, I and T are entirely rectilinear, so
+    drawing them geometrically costs nothing and removes the font dependency: the mark
+    rasterises identically on any machine, with no fallback face to go wrong at 16px.
+
+    Dark plate rather than a transparent background, so the orange keeps its contrast on
+    both a light and a dark browser toolbar.
+  -->
+  <rect width="128" height="128" rx="28" fill="#101820"/>
+  <g fill="#FF6A13">
+    <!-- F -->
+    <rect x="17" y="42" width="13" height="44"/>
+    <rect x="17" y="42" width="30" height="13"/>
+    <rect x="17" y="59" width="24" height="12"/>
+    <!-- I -->
+    <rect x="57" y="42" width="13" height="44"/>
+    <!-- T -->
+    <rect x="81" y="42" width="30" height="13"/>
+    <rect x="89" y="42" width="13" height="44"/>
+  </g>
+</svg>
