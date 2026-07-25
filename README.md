@@ -4,8 +4,8 @@ A Chromium (MV3) extension that sends your **own** Garmin Connect dive activitie
 dive-log service, by uploading the original FIT file.
 
 It runs inside the Garmin Connect session you are already signed into — it never asks for
-or stores a Garmin password. Destinations sit behind a provider registry; freediver.club is
-the first one implemented.
+or stores a Garmin password. Destinations sit behind a provider registry, so the extension
+itself knows nothing about any particular service.
 
 Not affiliated with, endorsed by, or supported by Garmin Ltd. See [PRIVACY.md](./PRIVACY.md)
 for exactly what data it touches, and [PLAN.md](./PLAN.md) for the design and its open
@@ -23,12 +23,36 @@ questions.
 4. Pin it: puzzle-piece icon in the toolbar → pin **Fit Sync**. There is no custom icon yet,
    so it shows the default placeholder.
 
-The extension is now installed but cannot do anything until it can reach an API.
+The extension is now installed but cannot do anything until you sign in to a destination.
 
-## Point it at an API
+## Destinations
 
-`src/config.js` has an `ENVIRONMENT` constant at the top — `local`, `staging`, or
-`production`. It ships as `local`. After changing it, reload the extension (below).
+| Service | Status | Sign-in |
+|---|---|---|
+| [freediver.club](https://freediver.club) | Available | 6-digit link code, see below |
+
+Adding another one is a self-contained job — see
+[DESTINATIONS.md](./DESTINATIONS.md).
+
+### freediver.club
+
+Sign-in reuses the same pairing the Apple Watch app uses: the extension asks for a 6-digit
+code, you approve it in the web app while signed in there, and the extension is handed a
+long-lived key. It never sees your password, and the key is revocable at any time from the
+device list in your profile.
+
+1. Click the toolbar icon → **Connect** next to freediver.club.
+2. A 6-digit code appears. Click **Open approval page** and confirm it while signed in to
+   the web app. The code expires after 5 minutes; use **New code** if it lapses.
+3. The extension polls in the background and flips to the connected state on its own — you
+   can close the popup while this happens.
+
+To revoke it later, either press **disconnect** in the popup (removes the local copy) or
+delete the device from your freediver.club profile (kills the key server-side).
+
+**Choosing an environment.** `src/config.js` has an `ENVIRONMENT` constant at the top —
+`local`, `staging`, or `production`. It ships as `local`. After changing it, reload the
+extension (see [Developing](#developing)).
 
 Running against `local` needs the API and the web app up:
 
@@ -41,17 +65,12 @@ Pairing sends you to the URL the API composes from its own
 `http://app.local.home:3000/tools/workout-planner/profile/link-code/<code>`. That hostname
 has to resolve to localhost — the same `/etc/hosts` entry the Apple Watch dev flow uses.
 
-## Connect and sync
+## Sync your dives
 
-1. Click the toolbar icon → **Connect** next to freediver.club.
-2. A 6-digit code appears. Click **Open approval page** and approve it while signed in to
-   the web app. The code expires after 5 minutes; use **New code** if it lapses.
-3. The extension polls in the background and flips to the connected state on its own. You
-   can close the popup while this happens.
-4. Open a `connect.garmin.com` tab and sign in.
-5. Click the icon → **Find dives**. Review the list, untick anything you do not want, pick a
+1. Open a `connect.garmin.com` tab and sign in.
+2. Click the icon → **Find dives**. Review the list, untick anything you do not want, pick a
    discipline for the batch, and upload.
-6. Dives on a day that already has a workout land in a review queue for you to resolve —
+3. Dives on a day that already has a workout land in a review queue for you to resolve —
    attach to an existing workout, create a new one, or skip.
 
 The sync runs in the service worker, so closing the popup does not stop it. Reopening shows
