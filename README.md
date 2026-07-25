@@ -56,8 +56,10 @@ To revoke it later, either press **disconnect** in the popup (removes the local 
 delete the device from your freediver.club profile (kills the key server-side).
 
 **Choosing an environment.** `src/config.js` has an `ENVIRONMENT` constant at the top —
-`local`, `staging`, or `production`. It ships as `local`. After changing it, reload the
-extension (see [Developing](#developing)).
+`local`, `staging`, or `production`. It ships as `production` and is intentionally a source
+constant rather than a setting: the popup never exposes it, so a user cannot be talked into
+pointing their dives at some other host. Change it in the file, then reload the extension
+(see [Developing](#developing)).
 
 Running against `local` needs the API and the web app up:
 

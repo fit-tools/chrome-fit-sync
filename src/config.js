@@ -6,10 +6,12 @@
  * destination-specific beyond the API base URLs — provider behaviour lives in
  * `providers/`.
  *
- * ENVIRONMENT switches the freediver.club API between local, staging and production
- * while developing.
+ * ENVIRONMENT selects which freediver.club API the extension talks to. It ships as
+ * "production" and is deliberately a source constant, not a setting: the local and staging
+ * endpoints are for developers editing this file, and are never surfaced in the popup. A
+ * user must not be able to be talked into pointing their dives at another host.
  */
-const ENVIRONMENT = "local";
+const ENVIRONMENT = "production";
 
 const API_BASES = {
   local: "http://localhost:3001",
