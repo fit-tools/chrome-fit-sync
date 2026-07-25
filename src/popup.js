@@ -8,6 +8,7 @@
  */
 
 import { DEPTH_DISCIPLINES, DISCIPLINE_LABELS } from "./lib/fit-import-logic.js";
+import { autoWorkoutName } from "./lib/workout-name.js";
 import { ITEM_STATE, RUN_PHASE, itemsInOrder, onChange } from "./lib/storage.js";
 
 const viewEl = document.getElementById("view");
@@ -169,6 +170,26 @@ function renderReady(state) {
     );
   }
 
+  const language = element("select", { id: "language" });
+  for (const option of state.languages) {
+    language.append(
+      element("option", {
+        value: option.code,
+        textContent: option.label,
+        selected: option.code === state.language,
+      }),
+    );
+  }
+  language.addEventListener("change", async () => {
+    clearError();
+    try {
+      await send("SET_LANGUAGE", { language: language.value });
+    } catch (error) {
+      showError(error);
+    }
+    await refresh();
+  });
+
   nodes.push(
     element("div", { className: "row" }, [
       element("label", { htmlFor: "from", textContent: "From" }),
@@ -176,6 +197,21 @@ function renderReady(state) {
       element("label", { htmlFor: "to", textContent: "to" }),
       to,
     ]),
+    element("div", { className: "row" }, [
+      element("label", { htmlFor: "language", textContent: "Workout names" }),
+      language,
+    ]),
+    // Shows the format rather than describing it, so the choice is checkable before a run
+    // rather than after a hundred workouts have been named.
+    element("p", {
+      className: "muted",
+      textContent: `New workouts are named like "${autoWorkoutName({
+        deepestDepthM: 42,
+        diveCount: 12,
+        discipline: "constant_weight",
+        language: state.language,
+      })}"`,
+    }),
     element("div", { className: "actions" }, [find]),
   );
 
@@ -217,9 +253,14 @@ function renderDiscovery(state) {
   const items = itemsInOrder(state.batch);
   const kept = items.filter((item) => item.selected);
 
-  const list = element("div", { className: "list" });
+  const list = element("div", { className: "list", id: "discovery-list" });
   for (const item of items) {
-    const checkbox = element("input", { type: "checkbox", checked: item.selected });
+    const checkbox = element("input", {
+      type: "checkbox",
+      // Stable across re-renders so focus survives the repaint the tick itself triggers.
+      id: `pick-${item.activityId}`,
+      checked: item.selected,
+    });
     checkbox.addEventListener("change", async () => {
       clearError();
       try {
@@ -295,14 +336,28 @@ function renderDiscovery(state) {
 function renderProgress(state) {
   const items = itemsInOrder(state.batch).filter((item) => item.selected);
   const done = items.filter((item) => item.state !== ITEM_STATE.discovered).length;
+  const stopping = Boolean(state.run?.stopRequested);
+
+  const stop = element("button", {
+    textContent: stopping ? "Stopping…" : "Stop",
+    disabled: stopping,
+  });
+  onClick(stop, () => send("STOP_SYNC"));
 
   return [
-    element("p", { textContent: `Uploading ${done} of ${items.length}…` }),
+    element("p", {
+      textContent: stopping
+        ? `Stopping after this dive — ${done} of ${items.length} handled.`
+        : `Uploading ${done} of ${items.length}…`,
+    }),
     element("progress", { max: items.length, value: done }),
     element("p", {
       className: "muted",
-      textContent: "You can close this popup — the sync keeps running.",
+      textContent: stopping
+        ? "The dive in flight is allowed to finish so its upload is not left unlinked."
+        : "You can close this popup — the sync keeps running.",
     }),
+    element("div", { className: "actions" }, [stop]),
     itemList(items),
   ];
 }
@@ -318,6 +373,16 @@ function renderFinished(state) {
     }),
     ...coverageNotes(state),
   ];
+
+  if (state.run?.stopped) {
+    nodes.push(
+      element("p", {
+        className: "warn",
+        textContent:
+          "Stopped. The dives not yet handled are still selected — press Upload again to carry on where it left off.",
+      }),
+    );
+  }
 
   // Only a window covered end to end advances the backfill; anything else keeps the marker
   // where it was, and the next window will cover this ground again.
@@ -339,16 +404,31 @@ function renderFinished(state) {
 
   if (review.length > 0) {
     nodes.push(element("h2", { textContent: "Needs your decision" }));
-    const list = element("div", { className: "list" });
+    const list = element("div", { className: "list", id: "review-list" });
     for (const item of review) list.append(reviewRow(item, state));
     nodes.push(list);
   }
 
   nodes.push(element("h2", { textContent: "All dives" }), itemList(items));
 
+  const actions = [];
+  const remaining = items.filter(
+    (item) => item.selected && item.state === ITEM_STATE.discovered,
+  );
+  if (remaining.length > 0) {
+    const carryOn = element("button", {
+      className: "primary",
+      textContent: `Upload remaining ${remaining.length}`,
+    });
+    onClick(carryOn, () => send("START_UPLOAD"));
+    actions.push(carryOn);
+  }
+
   const reset = element("button", { textContent: "Done" });
   onClick(reset, () => send("RESET"));
-  nodes.push(element("div", { className: "actions" }, [reset]));
+  actions.push(reset);
+
+  nodes.push(element("div", { className: "actions" }, actions));
   return nodes;
 }
 
@@ -370,7 +450,9 @@ function reviewRow(item, state) {
   const actions = element("div", { className: "actions" });
 
   if ((item.candidates ?? []).length > 0) {
-    const picker = element("select");
+    // Unlike the discipline picker, this choice lives nowhere but the DOM until Attach is
+    // pressed, so a repaint would quietly revert it to the first workout of the day.
+    const picker = element("select", { id: `target-${item.activityId}` });
     for (const candidate of item.candidates) {
       picker.append(
         element("option", {
@@ -412,7 +494,7 @@ function reviewRow(item, state) {
 }
 
 function itemList(items) {
-  const list = element("div", { className: "list" });
+  const list = element("div", { className: "list", id: "item-list" });
   for (const item of items) {
     list.append(
       element("div", { className: "item" }, [
@@ -513,10 +595,44 @@ function renderConnection(state) {
   connectionEl.append(disconnect);
 }
 
+/**
+ * Re-render from storage, keeping the user's place.
+ *
+ * The view is rebuilt wholesale on every change, and during a run that is several writes
+ * per dive. Without this, a scrolled list snaps back to the top each time and a focused
+ * checkbox loses focus mid-click — the list becomes unusable exactly when there is most to
+ * watch. Anything scrollable carries an id ending in `-list`, and rows carry stable ids, so
+ * both can be restored by identity rather than by position.
+ */
 async function refresh() {
   const state = await send("GET_STATE");
+
+  const scrollTops = new Map();
+  for (const el of viewEl.querySelectorAll("[id$='-list']")) scrollTops.set(el.id, el.scrollTop);
+  const focusedId = document.activeElement?.id || null;
+
+  // Review targets are the one control whose value is not held in storage — it exists only
+  // in the DOM until Attach is pressed — so it has to be carried across the rebuild by hand.
+  const picked = new Map();
+  for (const el of viewEl.querySelectorAll("select[id^='target-']")) picked.set(el.id, el.value);
+
   renderConnection(state);
   viewEl.replaceChildren(...VIEWS[viewFor(state)](state));
+
+  for (const [id, value] of picked) {
+    const el = document.getElementById(id);
+    // Only if that workout is still on offer — the day's candidates may have changed.
+    if (el && [...el.options].some((option) => option.value === value)) el.value = value;
+  }
+
+  // Focus first: focusing an element can scroll its container, so the scroll restore has
+  // to come after it or it would be undone.
+  if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
+  for (const el of viewEl.querySelectorAll("[id$='-list']")) {
+    const top = scrollTops.get(el.id);
+    if (top !== undefined) el.scrollTop = top;
+  }
+
   if (state.run?.error) showError(state.run.error);
 }
 

@@ -35,6 +35,7 @@ import {
   validateFitPreflight,
   windowQueryEnd,
 } from "./lib/fit-import-logic.js";
+import { LANGUAGES, autoWorkoutName, resolveLanguage } from "./lib/workout-name.js";
 import { PROVIDERS, getProvider } from "./providers/provider.js";
 import { ensureTab, fetchFit, listDives, parseGarminUtc } from "./sources/garmin.js";
 
@@ -94,6 +95,9 @@ async function pollPairing() {
           expiresAt: result.expiresAt,
           deviceName: result.deviceName ?? pairing.deviceName,
           connectedAt: Date.now(),
+          // Which API issued this key. A key from the local or staging API is meaningless
+          // to production, so the environment has to travel with it — see requireConnection.
+          environment: config.environment,
         });
         await remove(KEYS.pairing);
         return;
@@ -119,8 +123,24 @@ async function pollPairing() {
  * user reviews the list, discards rows, and picks a discipline first.
  */
 async function discover({ from, to }) {
+  // `busy` is this worker's memory; the persisted phase survives an eviction. Checking only
+  // the former would let a new search wipe a batch that the resume alarm is about to pick
+  // back up, leaving a run writing into items that no longer exist.
+  const activePhase = (await read(KEYS.run))?.phase;
+  if (busy || activePhase === RUN_PHASE.uploading) {
+    throw new Error("A sync is still running — stop it before starting a new search");
+  }
   const connection = await requireConnection();
   const provider = getProvider(connection.providerId);
+
+  // A search starts from nothing. Carrying the previous window's state forward is not
+  // merely untidy: `runCreatedWorkoutIds` would keep excluding workouts an earlier window
+  // created, so a dive in the new window would be attached to one of them instead of being
+  // sent to review as a pre-existing workout for its day. Stale run flags (stopped,
+  // windowComplete, error) would also describe a window nobody is looking at any more.
+  //
+  // `syncedThrough` deliberately survives — it is backfill progress, not search state.
+  await remove([KEYS.batch, KEYS.run, KEYS.runCreatedWorkoutIds]);
 
   await patchRun({ phase: RUN_PHASE.discovering, error: null });
   try {
@@ -179,7 +199,8 @@ async function discover({ from, to }) {
       error: null,
     });
     return { found: dives.length, kept: kept.length, overCap, reachedPageLimit };
-  } catch (error) {
+  } catch (raw) {
+    const error = await asUserFacing(raw);
     await patchRun({ phase: RUN_PHASE.idle, error: String(error?.message ?? error) });
     throw error;
   }
@@ -212,6 +233,7 @@ async function startUpload({ resume = false } = {}) {
       timezone,
       tabId,
       discipline: batch.discipline,
+      language: await currentLanguage(),
     };
 
     const pending = itemsInOrder(batch).filter(isPending);
@@ -225,17 +247,32 @@ async function startUpload({ resume = false } = {}) {
       error: null,
     });
 
+    let stopped = false;
+    let handled = 0;
     for (const [index, item] of pending.entries()) {
+      // Checked from storage rather than a variable in this worker: the popup sets the
+      // flag, and MV3 may have evicted and restarted the worker since the run began.
+      //
+      // The connection is re-read too. Disconnecting clears the run record along with
+      // everything else, so the stop flag alone would read as false on the next pass and
+      // the loop would keep going against the key the user just revoked — held here in
+      // `context` for the life of the run.
+      if ((await stopRequested()) || !(await read(KEYS.connection))) {
+        stopped = true;
+        break;
+      }
       await patchRun({ index, currentActivityId: item.activityId });
       await processItem(context, item);
+      handled = index + 1;
       if (index < pending.length - 1) await sleep(config.sync.throttleMs);
     }
 
     // Advance the backfill only when the window was actually covered end to end. A window
-    // that hit a cap or a page limit, or that left rows failed or unresolved, must not move
-    // the marker past history nobody has looked at.
+    // that was stopped, hit a cap or a page limit, or left rows failed or unresolved, must
+    // not move the marker past history nobody has looked at.
     const settled = itemsInOrder(await read(KEYS.batch));
     const complete =
+      !stopped &&
       !batch.coverage?.overCap &&
       !batch.coverage?.reachedPageLimit &&
       settled.every(
@@ -245,15 +282,49 @@ async function startUpload({ resume = false } = {}) {
 
     await patchRun({
       phase: RUN_PHASE.done,
-      index: pending.length,
+      index: handled,
       currentActivityId: null,
       finishedAt: Date.now(),
       windowComplete: complete,
+      stopped,
+      stopRequested: false,
     });
-    return { uploaded: pending.length };
+    return { uploaded: handled, stopped };
+  } catch (raw) {
+    const error = await asUserFacing(raw);
+    await patchRun({
+      phase: RUN_PHASE.done,
+      currentActivityId: null,
+      finishedAt: Date.now(),
+      windowComplete: false,
+      stopRequested: false,
+      error: String(error?.message ?? error),
+    });
+    throw error;
   } finally {
     busy = false;
   }
+}
+
+/** Whether the user has asked the current run to stop. */
+async function stopRequested() {
+  return Boolean((await read(KEYS.run))?.stopRequested);
+}
+
+/**
+ * Ask the run to stop after the dive it is on.
+ *
+ * The current dive is allowed to finish rather than being torn out mid-flight: its FIT may
+ * already be uploaded, and abandoning it between import and association would leave an
+ * upload the server holds but nothing references.
+ */
+async function stopSync() {
+  if (!busy) {
+    await patchRun({ stopRequested: false });
+    return { running: false };
+  }
+  await patchRun({ stopRequested: true });
+  return { running: true };
 }
 
 /** A row still worth working on: kept by the user and not already finished. */
@@ -276,17 +347,28 @@ function isPending(item) {
  * repeated wholesale and the popup can explain what happened per row.
  */
 async function processItem(context, item) {
+  // `item` is the snapshot taken when the run started, before anything was known about the
+  // FIT. Depth and dive count arrive with the import and are written to storage — so every
+  // write goes through `apply`, which keeps this local copy in step with what was stored.
+  // Reading them off the original snapshot silently yields null, and a workout created
+  // from it comes out unnamed.
+  let current = item;
+  const apply = async (patch) => {
+    current = (await updateItem(item.activityId, patch)) ?? { ...current, ...patch };
+    return current;
+  };
+
   try {
-    let uploadId = item.uploadId;
+    let uploadId = current.uploadId;
     let imported = null;
 
     if (!uploadId) {
-      await updateItem(item.activityId, { state: ITEM_STATE.fetching, error: null });
+      await apply({ state: ITEM_STATE.fetching, error: null });
       const fit = await fetchFit({ tabId: context.tabId, activityId: item.activityId });
 
       const preflight = validateFitPreflight(fit.bytes.length, fit.bytes.subarray(0, 12));
       if (!preflight.valid) {
-        return void (await updateItem(item.activityId, {
+        return void (await apply({
           state: ITEM_STATE.failed,
           error:
             preflight.reason === "too_large"
@@ -295,7 +377,7 @@ async function processItem(context, item) {
         }));
       }
 
-      await updateItem(item.activityId, { state: ITEM_STATE.importing });
+      await apply({ state: ITEM_STATE.importing });
       try {
         imported = await context.provider.api.importFit(
           context.connection,
@@ -303,7 +385,7 @@ async function processItem(context, item) {
           fit.fileName,
         );
         uploadId = imported.uploadId;
-        await updateItem(item.activityId, {
+        await apply({
           state: ITEM_STATE.imported,
           uploadId,
           diveCount: imported.diveCount ?? null,
@@ -320,7 +402,7 @@ async function processItem(context, item) {
         if (!uploadId) throw error;
 
         if (duplicateRoute(details.workoutId) === "already_imported") {
-          return void (await updateItem(item.activityId, {
+          return void (await apply({
             state: ITEM_STATE.done,
             uploadId,
             workoutUuid: details.workoutId,
@@ -331,7 +413,7 @@ async function processItem(context, item) {
         }
 
         imported = details;
-        await updateItem(item.activityId, {
+        await apply({
           state: ITEM_STATE.imported,
           uploadId,
           diveCount: details.diveCount ?? null,
@@ -342,9 +424,9 @@ async function processItem(context, item) {
     }
 
     const instant =
-      parseGarminUtc(item.startedAtGMT) ?? parseFitInstant(imported?.startedAt ?? null);
+      parseGarminUtc(current.startedAtGMT) ?? parseFitInstant(imported?.startedAt ?? null);
     if (!instant) {
-      return void (await updateItem(item.activityId, {
+      return void (await apply({
         state: ITEM_STATE.needsReview,
         error: "No start time — pick a workout by hand",
       }));
@@ -352,16 +434,20 @@ async function processItem(context, item) {
 
     const localDate = localDateOf(instant, context.timezone);
     const candidates = await candidatesForDay(context, localDate);
-    await updateItem(item.activityId, { localDate, candidates });
+    await apply({ localDate, candidates });
 
     if (candidates.length > 0) {
       // The day already has a workout the user planned. Attaching to the wrong one is not
       // undoable (an upload belongs to one workout for good), so this is theirs to decide.
-      return void (await updateItem(item.activityId, { state: ITEM_STATE.needsReview }));
+      return void (await apply({ state: ITEM_STATE.needsReview }));
     }
 
-    await createAndAttach(context, { ...item, uploadId, localDate, instant });
+    await createAndAttach(context, { ...current, uploadId, localDate, instant });
   } catch (error) {
+    // A dead key fails every remaining dive identically, so stop the run rather than
+    // stamping the same message onto a hundred rows.
+    if (error instanceof ProviderError && error.status === 401) throw error;
+
     await updateItem(item.activityId, {
       state: ITEM_STATE.failed,
       error: String(error?.message ?? error),
@@ -398,8 +484,16 @@ async function createAndAttach(context, item) {
     item.localDate,
     context.timezone,
   );
+  // Same name the planner would give it. Set at creation rather than by a rename after
+  // association, as the web app does: everything the name needs is already known here, and
+  // a backfill of a hundred dives should not cost a hundred extra requests to say so.
   const name =
-    item.deepestDepthM != null ? `Depth ${Math.round(item.deepestDepthM)}m` : undefined;
+    autoWorkoutName({
+      deepestDepthM: item.deepestDepthM,
+      diveCount: item.diveCount,
+      discipline: context.discipline,
+      language: context.language,
+    }) ?? undefined;
 
   let workoutUuid;
   try {
@@ -492,6 +586,7 @@ async function resolveReview({ activityId, action, workoutUuid, discipline }) {
     connection,
     timezone: (await read(KEYS.profile))?.timezone ?? "UTC",
     discipline: discipline ?? batch.discipline,
+    language: await currentLanguage(),
   };
 
   if (action === "attach") {
@@ -548,10 +643,72 @@ function windowBoundsFrom({ from, to }) {
   };
 }
 
+/**
+ * A stored connection is only usable against the API that issued it.
+ *
+ * Keys are issued per environment, so one minted by the local or staging API is rejected by
+ * production — and the rejection surfaces as the API's generic auth failure, which reads
+ * like a broken key rather than a key pointed at the wrong host. A connection predating
+ * this field has no environment recorded and is treated as stale rather than assumed good.
+ */
+function connectionIsCurrent(connection) {
+  return connection?.environment === config.environment;
+}
+
 async function requireConnection() {
   const connection = await read(KEYS.connection);
   if (!connection?.apiKey) throw new Error("Connect a service first");
+  if (!connectionIsCurrent(connection)) {
+    await clearAccountState();
+    throw new Error(
+      `This connection was made against the ${connection.environment ?? "previous"} API, not ${config.environment}. Connect again.`,
+    );
+  }
   return connection;
+}
+
+/**
+ * Forget everything tied to the connected account.
+ *
+ * Not just the key: an in-flight pairing, and the whole sync state. A batch's `uploadId`s
+ * and created-workout ids belong to the account that produced them, and `syncedThrough` is
+ * that account's backfill progress. Carrying any of it into the next connection produces
+ * uploads that cannot be associated and a progress marker describing someone else's
+ * history.
+ */
+async function clearAccountState() {
+  await remove([
+    KEYS.connection,
+    KEYS.profile,
+    KEYS.pairing,
+    KEYS.batch,
+    KEYS.run,
+    KEYS.runCreatedWorkoutIds,
+    KEYS.syncedThrough,
+  ]);
+}
+
+/**
+ * Translate a 401 into a reconnect.
+ *
+ * The service issues a long-lived key that it can revoke — reconnecting a device, or
+ * deleting it from the account's device list, invalidates the old one. Holding a dead key
+ * turns every later action into the API's own "Invalid API key", which tells the user
+ * nothing about what to do. Dropping it puts the popup back on the connect screen.
+ */
+async function asUserFacing(error) {
+  if (error instanceof ProviderError && error.status === 401) {
+    await clearAccountState();
+    return new Error(
+      "That connection is no longer valid — it was revoked or replaced. Connect again.",
+    );
+  }
+  return error;
+}
+
+/** The stored language, falling back to the browser's when nothing has been chosen. */
+async function currentLanguage() {
+  return (await read(KEYS.language)) ?? resolveLanguage(chrome.i18n?.getUILanguage?.());
 }
 
 /** The athlete's timezone decides every day bucket, so it is read fresh per run. */
@@ -566,6 +723,11 @@ async function resumeIfInterrupted() {
   if (busy) return;
   const run = await read(KEYS.run);
   if (run?.phase !== RUN_PHASE.uploading) return;
+  // A run the user stopped must not come back to life on the next alarm.
+  if (run.stopRequested) {
+    await patchRun({ phase: RUN_PHASE.done, stopped: true, stopRequested: false });
+    return;
+  }
   try {
     await startUpload({ resume: true });
   } catch {
@@ -593,9 +755,16 @@ chrome.alarms.onAlarm.addListener(() => {
 const handlers = {
   GET_STATE: async () => ({
     ...(await readAll()),
+    // A connection from another environment is shown as no connection at all, so the popup
+    // offers Connect instead of a Sync button that can only ever 401.
+    connection: connectionIsCurrent(await read(KEYS.connection))
+      ? await read(KEYS.connection)
+      : null,
     suggestedWindow: await suggestedWindow(),
     windowDays: config.sync.windowDays,
     maxDivesPerRun: config.sync.maxDivesPerRun,
+    language: await currentLanguage(),
+    languages: LANGUAGES,
     providers: PROVIDERS.map(({ id, name, status, capabilities }) => ({
       id,
       name,
@@ -605,7 +774,18 @@ const handlers = {
   }),
   START_PAIRING: (message) => startPairing(message.providerId),
   CANCEL_PAIRING: () => remove(KEYS.pairing),
-  DISCONNECT: () => remove([KEYS.connection, KEYS.profile]),
+  DISCONNECT: async () => {
+    // Stop first: a run mid-flight would otherwise keep using the key we are about to
+    // drop, and write its results into a batch that no longer belongs to anyone.
+    await stopSync();
+    await clearAccountState();
+    return { signedIn: false };
+  },
+  STOP_SYNC: () => stopSync(),
+  SET_LANGUAGE: async (message) => {
+    await write(KEYS.language, resolveLanguage(message.language));
+    return await currentLanguage();
+  },
   DISCOVER: (message) => discover(windowBoundsFrom(message)),
   SET_SELECTION: async (message) =>
     updateItem(message.activityId, { selected: message.selected }),
@@ -630,6 +810,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   handler(message)
     .then((data) => sendResponse({ ok: true, data }))
-    .catch((error) => sendResponse({ ok: false, error: String(error?.message ?? error) }));
+    // Every path out of the worker passes through here, so a revoked key is turned into a
+    // reconnect exactly once rather than at each call site that happens to remember.
+    .catch(async (raw) => {
+      const error = await asUserFacing(raw);
+      sendResponse({ ok: false, error: String(error?.message ?? error) });
+    });
   return true; // keep the channel open for the async reply
 });

@@ -27,6 +27,11 @@ export const KEYS = {
   runCreatedWorkoutIds: "runCreatedWorkoutIds",
   /** ISO instant: the end of the last window synced to completion. Where the next starts. */
   syncedThrough: "syncedThrough",
+  /**
+   * Language for the names given to workouts this extension creates. A preference, not
+   * account data — it deliberately survives disconnecting.
+   */
+  language: "language",
 };
 
 /** Item states, in the order one activity moves through them. */
@@ -75,6 +80,7 @@ export async function readAll() {
     run: stored[KEYS.run] ?? null,
     runCreatedWorkoutIds: stored[KEYS.runCreatedWorkoutIds] ?? [],
     syncedThrough: stored[KEYS.syncedThrough] ?? null,
+    language: stored[KEYS.language] ?? null,
   };
 }
 
