@@ -57,8 +57,17 @@ export const config = {
   },
 
   sync: {
-    /** Pause between activities. A first sync can be dozens of downloads; do not hammer. */
+    /** Pause between Garmin downloads. A first sync can be dozens of them; do not hammer. */
     throttleMs: 800,
+    /**
+     * How many dives may be in flight at once.
+     *
+     * Only the download is serialised — the upload and the workout matching that follow it
+     * are the slow part and run concurrently, so a dive can be linking while the next is
+     * still coming down from Garmin. Also bounds memory: at most this many FIT files are
+     * held at a time.
+     */
+    concurrency: 5,
     /**
      * Most dives one run will handle. Backfilling years of history is done a window at a
      * time rather than in one enormous run, so this is a ceiling on a single window — and

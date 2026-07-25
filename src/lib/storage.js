@@ -85,32 +85,62 @@ export async function readAll() {
 }
 
 /**
+ * Runs `mutate` with no other serialized mutation in flight.
+ *
+ * Every function below is read-modify-write over a single stored object, and the run loop
+ * works several dives at once. Without this, two dives finishing together both read the
+ * batch, both patch their own item, and the second write puts back a copy that never saw
+ * the first — silently losing an upload id, or a workout id from the created list, which
+ * then makes a later dive treat that workout as pre-existing.
+ *
+ * A promise chain is enough: this only guards the one service worker, and everything it
+ * guards is a short storage round trip. It is not a lock across the extension — the popup
+ * writes nothing that a run also writes.
+ */
+let mutations = Promise.resolve();
+function serialize(mutate) {
+  const done = mutations.then(mutate, mutate);
+  // Keep the chain alive after a rejection so one failed mutation cannot wedge the rest.
+  mutations = done.then(
+    () => undefined,
+    () => undefined,
+  );
+  return done;
+}
+
+/**
  * Read-modify-write one batch item. The batch is re-read every time rather than held in
  * a worker-local variable, so a run that resumes after an eviction still sees the truth.
  */
-export async function updateItem(activityId, patch) {
-  const batch = await read(KEYS.batch);
-  if (!batch?.items?.[activityId]) return null;
-  batch.items[activityId] = { ...batch.items[activityId], ...patch };
-  await write(KEYS.batch, batch);
-  return batch.items[activityId];
+export function updateItem(activityId, patch) {
+  return serialize(async () => {
+    const batch = await read(KEYS.batch);
+    if (!batch?.items?.[activityId]) return null;
+    batch.items[activityId] = { ...batch.items[activityId], ...patch };
+    await write(KEYS.batch, batch);
+    return batch.items[activityId];
+  });
 }
 
-export async function patchRun(patch) {
-  const run = (await read(KEYS.run)) ?? {};
-  const next = { ...run, ...patch };
-  await write(KEYS.run, next);
-  return next;
+export function patchRun(patch) {
+  return serialize(async () => {
+    const run = (await read(KEYS.run)) ?? {};
+    const next = { ...run, ...patch };
+    await write(KEYS.run, next);
+    return next;
+  });
 }
 
 /** Record a workout this run created, so later activities do not treat it as pre-existing. */
-export async function rememberCreatedWorkout(uuid) {
-  const ids = await read(KEYS.runCreatedWorkoutIds, []);
-  if (!ids.includes(uuid)) {
-    ids.push(uuid);
-    await write(KEYS.runCreatedWorkoutIds, ids);
-  }
-  return ids;
+export function rememberCreatedWorkout(uuid) {
+  return serialize(async () => {
+    const ids = await read(KEYS.runCreatedWorkoutIds, []);
+    if (!ids.includes(uuid)) {
+      ids.push(uuid);
+      await write(KEYS.runCreatedWorkoutIds, ids);
+    }
+    return ids;
+  });
 }
 
 /** Items in display order, skipping ids that fell out of the map. */

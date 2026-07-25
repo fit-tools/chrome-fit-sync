@@ -247,25 +247,7 @@ async function startUpload({ resume = false } = {}) {
       error: null,
     });
 
-    let stopped = false;
-    let handled = 0;
-    for (const [index, item] of pending.entries()) {
-      // Checked from storage rather than a variable in this worker: the popup sets the
-      // flag, and MV3 may have evicted and restarted the worker since the run began.
-      //
-      // The connection is re-read too. Disconnecting clears the run record along with
-      // everything else, so the stop flag alone would read as false on the next pass and
-      // the loop would keep going against the key the user just revoked — held here in
-      // `context` for the life of the run.
-      if ((await stopRequested()) || !(await read(KEYS.connection))) {
-        stopped = true;
-        break;
-      }
-      await patchRun({ index, currentActivityId: item.activityId });
-      await processItem(context, item);
-      handled = index + 1;
-      if (index < pending.length - 1) await sleep(config.sync.throttleMs);
-    }
+    const { stopped, handled } = await runPipeline(context, pending);
 
     // Advance the backfill only when the window was actually covered end to end. A window
     // that was stopped, hit a cap or a page limit, or left rows failed or unresolved, must
@@ -304,6 +286,97 @@ async function startUpload({ resume = false } = {}) {
   } finally {
     busy = false;
   }
+}
+
+/**
+ * Work the pending dives with the downloads queued and the uploads in parallel.
+ *
+ * Each of `concurrency` workers pulls the next dive, waits its turn on a single download
+ * lock, then uploads and links without holding anyone up. So Garmin still sees one request
+ * at a time, spaced by the throttle, while the slow half — upload, day matching, workout
+ * creation, association — overlaps across dives. Memory stays bounded because a FIT only
+ * exists between its download and its upload, and at most `concurrency` of those overlap.
+ *
+ * Order is not preserved and does not need to be: dives are independent, and the one rule
+ * that spans them (a workout this run created is not a pre-existing workout for a later
+ * dive) is enforced through storage, which serialises.
+ */
+async function runPipeline(context, pending) {
+  const queue = pending.slice();
+  let stopped = false;
+  let handled = 0;
+  // Set when a failure applies to every remaining dive rather than just this one — a
+  // revoked key, say. The other workers see it and stand down instead of running on
+  // detached while the run has already been decided.
+  let fatal = null;
+  let downloads = Promise.resolve();
+
+  /** Serialises Garmin downloads and spaces them, whoever asks. */
+  const download = (item) => {
+    const turn = downloads.then(async () => {
+      const fit = await downloadFit(context, item);
+      await sleep(config.sync.throttleMs);
+      return fit;
+    });
+    downloads = turn.then(
+      () => undefined,
+      () => undefined,
+    );
+    return turn;
+  };
+
+  async function worker() {
+    for (;;) {
+      if (fatal) return;
+
+      // Checked from storage rather than a variable in this worker: the popup sets the
+      // flag, and MV3 may have evicted and restarted the worker since the run began.
+      //
+      // The connection is re-read too. Disconnecting clears the run record along with
+      // everything else, so the stop flag alone would read as false on the next pass and
+      // the loop would keep going against the key the user just revoked — held in
+      // `context` for the life of the run.
+      if ((await stopRequested()) || !(await read(KEYS.connection))) {
+        stopped = true;
+        return;
+      }
+
+      const item = queue.shift();
+      if (!item) return;
+
+      let fit;
+      try {
+        fit = await download(item);
+      } catch (error) {
+        // One activity Garmin will not hand over is that activity's problem, not the run's.
+        await updateItem(item.activityId, {
+          state: ITEM_STATE.failed,
+          error: String(error?.message ?? error),
+        });
+        handled += 1;
+        await patchRun({ index: handled });
+        continue;
+      }
+
+      try {
+        await processItem(context, item, fit);
+      } catch (error) {
+        // processItem swallows per-dive failures itself; anything reaching here it decided
+        // affects the whole run.
+        fatal = error;
+        return;
+      }
+
+      handled += 1;
+      await patchRun({ index: handled });
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.max(1, config.sync.concurrency) }, () => worker()),
+  );
+  if (fatal) throw fatal;
+  return { stopped, handled };
 }
 
 /** Whether the user has asked the current run to stop. */
@@ -346,7 +419,34 @@ function isPending(item) {
  * Every outcome is written to the item, including failures, so a run never has to be
  * repeated wholesale and the popup can explain what happened per row.
  */
-async function processItem(context, item) {
+/**
+ * Download one activity's FIT, or null when it cannot be used.
+ *
+ * Split from the upload so the two can be paced separately: downloads run one at a time
+ * against Garmin, while the uploads they feed run concurrently. An item that already has
+ * an upload id — a resumed run — needs no download at all.
+ */
+async function downloadFit(context, item) {
+  if (item.uploadId) return null;
+
+  await updateItem(item.activityId, { state: ITEM_STATE.fetching, error: null });
+  const fit = await fetchFit({ tabId: context.tabId, activityId: item.activityId });
+
+  const preflight = validateFitPreflight(fit.bytes.length, fit.bytes.subarray(0, 12));
+  if (!preflight.valid) {
+    await updateItem(item.activityId, {
+      state: ITEM_STATE.failed,
+      error:
+        preflight.reason === "too_large"
+          ? "The FIT file is larger than 8 MB"
+          : "Garmin did not return a valid FIT file",
+    });
+    return null;
+  }
+  return fit;
+}
+
+async function processItem(context, item, fit) {
   // `item` is the snapshot taken when the run started, before anything was known about the
   // FIT. Depth and dive count arrive with the import and are written to storage — so every
   // write goes through `apply`, which keeps this local copy in step with what was stored.
@@ -363,19 +463,8 @@ async function processItem(context, item) {
     let imported = null;
 
     if (!uploadId) {
-      await apply({ state: ITEM_STATE.fetching, error: null });
-      const fit = await fetchFit({ tabId: context.tabId, activityId: item.activityId });
-
-      const preflight = validateFitPreflight(fit.bytes.length, fit.bytes.subarray(0, 12));
-      if (!preflight.valid) {
-        return void (await apply({
-          state: ITEM_STATE.failed,
-          error:
-            preflight.reason === "too_large"
-              ? "The FIT file is larger than 8 MB"
-              : "Garmin did not return a valid FIT file",
-        }));
-      }
+      // No FIT and no upload id means the download already failed and said so.
+      if (!fit) return;
 
       await apply({ state: ITEM_STATE.importing });
       try {
