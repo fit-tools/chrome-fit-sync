@@ -25,6 +25,8 @@ export const KEYS = {
   batch: "batch",
   run: "run",
   runCreatedWorkoutIds: "runCreatedWorkoutIds",
+  /** ISO instant: the end of the last window synced to completion. Where the next starts. */
+  syncedThrough: "syncedThrough",
 };
 
 /** Item states, in the order one activity moves through them. */
@@ -72,6 +74,7 @@ export async function readAll() {
     batch: stored[KEYS.batch] ?? null,
     run: stored[KEYS.run] ?? null,
     runCreatedWorkoutIds: stored[KEYS.runCreatedWorkoutIds] ?? [],
+    syncedThrough: stored[KEYS.syncedThrough] ?? null,
   };
 }
 

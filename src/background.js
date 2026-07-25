@@ -118,7 +118,7 @@ async function pollPairing() {
  * Build a batch from the user's Garmin dive activities. Nothing is uploaded here — the
  * user reviews the list, discards rows, and picks a discipline first.
  */
-async function discover({ since }) {
+async function discover({ from, to }) {
   const connection = await requireConnection();
   const provider = getProvider(connection.providerId);
 
@@ -126,15 +126,17 @@ async function discover({ since }) {
   try {
     const timezone = await refreshTimezone(provider, connection);
     const tabId = await ensureTab();
-    const dives = await listDives({ tabId, since });
+    const { dives, scanned, reachedPageLimit } = await listDives({ tabId, from, to });
 
-    if (dives.length > config.sync.maxActivitiesPerRun) {
-      dives.length = config.sync.maxActivitiesPerRun;
-    }
+    // Both ways this list can be incomplete are recorded and shown. A truncated list that
+    // looks complete is worse than a smaller window: the user would believe a stretch of
+    // history was synced when part of it was never even seen.
+    const overCap = dives.length > config.sync.maxDivesPerRun;
+    const kept = overCap ? dives.slice(0, config.sync.maxDivesPerRun) : dives;
 
     const items = {};
     const order = [];
-    for (const dive of dives) {
+    for (const dive of kept) {
       order.push(dive.activityId);
       items[dive.activityId] = {
         activityId: dive.activityId,
@@ -157,10 +159,18 @@ async function discover({ since }) {
     await write(KEYS.batch, {
       id: `${Date.now()}`,
       createdAt: Date.now(),
-      since: since ?? null,
+      from: from ?? null,
+      to: to ?? null,
       discipline: null,
       order,
       items,
+      coverage: {
+        found: dives.length,
+        kept: kept.length,
+        scanned,
+        overCap,
+        reachedPageLimit,
+      },
     });
     await patchRun({
       phase: RUN_PHASE.reviewing,
@@ -168,7 +178,7 @@ async function discover({ since }) {
       index: 0,
       error: null,
     });
-    return { found: order.length };
+    return { found: dives.length, kept: kept.length, overCap, reachedPageLimit };
   } catch (error) {
     await patchRun({ phase: RUN_PHASE.idle, error: String(error?.message ?? error) });
     throw error;
@@ -221,11 +231,24 @@ async function startUpload({ resume = false } = {}) {
       if (index < pending.length - 1) await sleep(config.sync.throttleMs);
     }
 
+    // Advance the backfill only when the window was actually covered end to end. A window
+    // that hit a cap or a page limit, or that left rows failed or unresolved, must not move
+    // the marker past history nobody has looked at.
+    const settled = itemsInOrder(await read(KEYS.batch));
+    const complete =
+      !batch.coverage?.overCap &&
+      !batch.coverage?.reachedPageLimit &&
+      settled.every(
+        (item) => item.state === ITEM_STATE.done || item.state === ITEM_STATE.skipped,
+      );
+    if (complete && batch.to) await write(KEYS.syncedThrough, batch.to);
+
     await patchRun({
       phase: RUN_PHASE.done,
       index: pending.length,
       currentActivityId: null,
       finishedAt: Date.now(),
+      windowComplete: complete,
     });
     return { uploaded: pending.length };
   } finally {
@@ -487,6 +510,44 @@ async function resolveReview({ activityId, action, workoutUuid, discipline }) {
  * Shared helpers
  * ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ *
+ * Backfill windows
+ * ------------------------------------------------------------------ */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** `YYYY-MM-DD` for a date input, from an ISO instant. */
+function toDateInput(iso) {
+  return new Date(iso).toISOString().slice(0, 10);
+}
+
+/**
+ * The window to offer next: starting where the last completed one ended, or at the
+ * configured history start on a first run, and `windowDays` wide — never running past
+ * today, so the last window of a backfill is simply short.
+ */
+async function suggestedWindow() {
+  const syncedThrough = await read(KEYS.syncedThrough);
+  const fromMs = syncedThrough
+    ? Date.parse(syncedThrough)
+    : Date.parse(`${config.sync.historyStart}T00:00:00Z`);
+  const toMs = Math.min(fromMs + config.sync.windowDays * DAY_MS, Date.now());
+
+  // Compared as dates, not instants: the window the user submits is whole days, so being
+  // synced through 00:00 today with a few hours elapsed is caught up, not a window.
+  const from = toDateInput(fromMs);
+  const to = toDateInput(Math.max(toMs, fromMs));
+  return { from, to, caughtUp: to <= from };
+}
+
+/** A `YYYY-MM-DD` from a date input becomes the instant at UTC midnight. */
+function windowBoundsFrom({ from, to }) {
+  return {
+    from: from ? new Date(`${from}T00:00:00Z`).toISOString() : undefined,
+    to: to ? new Date(`${to}T00:00:00Z`).toISOString() : undefined,
+  };
+}
+
 async function requireConnection() {
   const connection = await read(KEYS.connection);
   if (!connection?.apiKey) throw new Error("Connect a service first");
@@ -532,6 +593,9 @@ chrome.alarms.onAlarm.addListener(() => {
 const handlers = {
   GET_STATE: async () => ({
     ...(await readAll()),
+    suggestedWindow: await suggestedWindow(),
+    windowDays: config.sync.windowDays,
+    maxDivesPerRun: config.sync.maxDivesPerRun,
     providers: PROVIDERS.map(({ id, name, status, capabilities }) => ({
       id,
       name,
@@ -542,7 +606,7 @@ const handlers = {
   START_PAIRING: (message) => startPairing(message.providerId),
   CANCEL_PAIRING: () => remove(KEYS.pairing),
   DISCONNECT: () => remove([KEYS.connection, KEYS.profile]),
-  DISCOVER: (message) => discover({ since: message.since }),
+  DISCOVER: (message) => discover(windowBoundsFrom(message)),
   SET_SELECTION: async (message) =>
     updateItem(message.activityId, { selected: message.selected }),
   SET_DISCIPLINE: async (message) => {

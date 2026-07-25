@@ -81,21 +81,29 @@ export function parseGarminUtc(value) {
 }
 
 /**
- * The user's dive activities, newest first.
- * @param {{ tabId: number, since?: string }} options `since` is an ISO date; older
- *   activities stop the walk.
+ * The user's dive activities inside a window, newest first.
+ *
+ * @param {{ tabId: number, from?: string, to?: string }} options ISO instants; the window
+ *   is half-open, `[from, to)`.
+ * @returns {Promise<{ dives: object[], scanned: number, reachedPageLimit: boolean }>}
+ *   `reachedPageLimit` means the walk ran out of pages before reaching `from`, so the
+ *   result is a partial view of the window and the caller must say so.
  */
-export async function listDives({ tabId, since }) {
-  const { dives } = await ask(tabId, {
+export async function listDives({ tabId, from, to }) {
+  const result = await ask(tabId, {
     type: "LIST_DIVES",
-    since: since || undefined,
+    from: from || undefined,
+    to: to || undefined,
     pageSize: config.garmin.pageSize,
     maxPages: config.garmin.maxPages,
   });
-  return dives.map((dive) => ({
-    ...dive,
-    startedAt: parseGarminUtc(dive.startedAtGMT ?? dive.startedAt),
-  }));
+  return {
+    ...result,
+    dives: result.dives.map((dive) => ({
+      ...dive,
+      startedAt: parseGarminUtc(dive.startedAtGMT ?? dive.startedAt),
+    })),
+  };
 }
 
 /**

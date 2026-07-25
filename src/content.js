@@ -96,13 +96,24 @@ function isDiveActivity(activity) {
 }
 
 /**
- * Walks the activity list newest-first and returns the dive activities.
- * @param {{ since?: string, pageSize: number, maxPages: number }} options
- *   `since` is an ISO date; activities that started before it stop the walk.
+ * Walks the activity list newest-first and returns the dive activities inside a window.
+ *
+ * Garmin's list is ordered newest first with no date filter, so a window is reached by
+ * skipping everything newer than `to` and stopping once we drop below `from`. Backfilling
+ * an old window therefore costs a walk over everything more recent than it — which is why
+ * running out of pages has to be reported rather than passed off as the end of the list.
+ *
+ * @param {{ from?: string, to?: string, pageSize: number, maxPages: number }} options
+ *   `from` and `to` are ISO instants; the window is half-open, `[from, to)`.
  */
-async function listDiveActivities({ since, pageSize, maxPages }) {
-  const sinceMs = since ? Date.parse(since) : null;
+async function listDiveActivities({ from, to, pageSize, maxPages }) {
+  const fromMs = from ? Date.parse(from) : null;
+  const toMs = to ? Date.parse(to) : null;
   const dives = [];
+  let scanned = 0;
+  // True when the walk stopped because it ran out of pages rather than out of activities.
+  // The caller has to tell the user, or a partial list reads as a complete one.
+  let reachedPageLimit = false;
 
   for (let page = 0; page < maxPages; page++) {
     const url =
@@ -121,15 +132,21 @@ async function listDiveActivities({ since, pageSize, maxPages }) {
 
     const batch = await result.response.json();
     if (!Array.isArray(batch) || batch.length === 0) break;
+    scanned += batch.length;
 
     let reachedCutoff = false;
     for (const activity of batch) {
       const startedAtGMT = activity.startTimeGMT ?? null;
       const startedMs = parseGarminUtc(startedAtGMT);
-      if (sinceMs !== null && startedMs !== null && startedMs < sinceMs) {
+
+      // Older than the window: everything after this is older still, so stop walking.
+      if (fromMs !== null && startedMs !== null && startedMs < fromMs) {
         reachedCutoff = true;
         break;
       }
+      // Newer than the window: keep walking back towards it.
+      if (toMs !== null && startedMs !== null && startedMs >= toMs) continue;
+
       if (!isDiveActivity(activity)) continue;
       dives.push({
         activityId: String(activity.activityId),
@@ -142,10 +159,13 @@ async function listDiveActivities({ since, pageSize, maxPages }) {
       });
     }
 
+    // A short page means Garmin has no more activities; the cutoff means we walked past
+    // the requested window. Either is a real end. Running out of pages is not.
     if (reachedCutoff || batch.length < pageSize) break;
+    if (page === maxPages - 1) reachedPageLimit = true;
   }
 
-  return { dives };
+  return { dives, scanned, reachedPageLimit };
 }
 
 /* ------------------------------------------------------------------ *
@@ -271,9 +291,10 @@ const handlers = {
   PING: async () => ({ ready: true }),
   LIST_DIVES: (message) =>
     listDiveActivities({
-      since: message.since,
+      from: message.from,
+      to: message.to,
       pageSize: message.pageSize ?? 50,
-      maxPages: message.maxPages ?? 20,
+      maxPages: message.maxPages ?? 60,
     }),
   FETCH_FIT: (message) => fetchActivityFit(message.activityId),
 };

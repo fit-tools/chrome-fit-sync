@@ -11,7 +11,7 @@
  * endpoints are for developers editing this file, and are never surfaced in the popup. A
  * user must not be able to be talked into pointing their dives at another host.
  */
-const ENVIRONMENT = "local";
+const ENVIRONMENT = "production";
 
 const API_BASES = {
   local: "http://localhost:3001",
@@ -39,8 +39,13 @@ export const config = {
     activitiesUrl: "https://connect.garmin.com/modern/activities",
     /** Page size when walking the Garmin Connect activity list. */
     pageSize: 50,
-    /** Hard stop so a bad filter can never walk the user's whole history. */
-    maxPages: 20,
+    /**
+     * How many pages of *activities* (not dives) the walk will read before stopping.
+     * A diver with years of history has plenty of non-dive activities in between, so
+     * this is deliberately generous; hitting it is reported rather than silently
+     * treated as the end of the list.
+     */
+    maxPages: 60,
     /**
      * Garmin activity typeKeys we treat as dives. Connect nests these under the
      * "diving" parent; the list call returns the leaf typeKey, so match on
@@ -54,7 +59,16 @@ export const config = {
   sync: {
     /** Pause between activities. A first sync can be dozens of downloads; do not hammer. */
     throttleMs: 800,
-    /** Refuse to start a run larger than this — a runaway filter should not upload a history. */
-    maxActivitiesPerRun: 100,
+    /**
+     * Most dives one run will handle. Backfilling years of history is done a window at a
+     * time rather than in one enormous run, so this is a ceiling on a single window — and
+     * when a window exceeds it the popup says so instead of presenting a truncated list
+     * as the whole picture.
+     */
+    maxDivesPerRun: 100,
+    /** Width of one backfill window. The popup steps through history this much at a time. */
+    windowDays: 90,
+    /** Where a backfill starts when the user has never synced before. */
+    historyStart: "2023-01-01",
   },
 };

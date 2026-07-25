@@ -129,33 +129,88 @@ function renderPairing(state) {
   return nodes;
 }
 
+/**
+ * The window picker.
+ *
+ * History is backfilled a window at a time rather than in one run, so the dates are
+ * pre-filled with the next stretch — starting where the last completed window ended — and
+ * the user can override either end.
+ */
 function renderReady(state) {
-  const since = element("input", { type: "date", id: "since" });
-  const find = element("button", { className: "primary", textContent: "Find dives" });
-  onClick(find, () => send("DISCOVER", { since: since.value || undefined }));
+  const suggested = state.suggestedWindow;
+  const from = element("input", { type: "date", id: "from", value: suggested.from });
+  const to = element("input", { type: "date", id: "to", value: suggested.to });
 
-  const nodes = [
-    element("p", {
-      textContent: "Fit Sync reads the dive activities in your own Garmin Connect session.",
-      className: "muted",
-    }),
+  const find = element("button", { className: "primary", textContent: "Find dives" });
+  onClick(find, () => {
+    if (from.value && to.value && from.value >= to.value) {
+      throw new Error("The end date has to be after the start date");
+    }
+    return send("DISCOVER", { from: from.value || undefined, to: to.value || undefined });
+  });
+
+  const nodes = [];
+
+  if (state.syncedThrough) {
+    nodes.push(
+      element("p", {
+        className: "muted",
+        textContent: suggested.caughtUp
+          ? `Synced through ${suggested.from}. Nothing newer yet.`
+          : `Synced through ${suggested.from}. Next ${state.windowDays} days below.`,
+      }),
+    );
+  } else {
+    nodes.push(
+      element("p", {
+        className: "muted",
+        textContent: `Backfill ${state.windowDays} days at a time — each window picks up where the last finished.`,
+      }),
+    );
+  }
+
+  nodes.push(
     element("div", { className: "row" }, [
-      element("label", { htmlFor: "since", textContent: "Since" }),
-      since,
-      find,
+      element("label", { htmlFor: "from", textContent: "From" }),
+      from,
+      element("label", { htmlFor: "to", textContent: "to" }),
+      to,
     ]),
-  ];
+    element("div", { className: "actions" }, [find]),
+  );
 
   if (state.batch) {
     const summary = summarise(state.batch);
     nodes.push(
       element("p", {
         className: "muted",
-        textContent: `Last batch: ${summary.done} synced, ${summary.review} to review, ${summary.failed} failed.`,
+        textContent: `Last window: ${summary.done} synced, ${summary.review} to review, ${summary.failed} failed.`,
       }),
     );
   }
   return nodes;
+}
+
+/**
+ * Says plainly when a window's list is not the whole window. A truncated list that looks
+ * complete is the worst outcome here — the user would believe a stretch of history was
+ * covered when part of it was never even fetched.
+ */
+function coverageNotes(state) {
+  const coverage = state.batch?.coverage;
+  if (!coverage) return [];
+  const notes = [];
+  if (coverage.overCap) {
+    notes.push(
+      `This window holds ${coverage.found} dives; showing the newest ${coverage.kept}. Narrow the window to reach the rest.`,
+    );
+  }
+  if (coverage.reachedPageLimit) {
+    notes.push(
+      `Garmin's activity list ran out before reaching the start of this window (${coverage.scanned} activities read), so older dives in it are missing. Try a window closer to today.`,
+    );
+  }
+  return notes.map((text) => element("p", { className: "warn", textContent: text }));
 }
 
 function renderDiscovery(state) {
@@ -225,8 +280,9 @@ function renderDiscovery(state) {
 
   return [
     element("p", {
-      textContent: `Found ${items.length} dive activit${items.length === 1 ? "y" : "ies"}. Untick anything you do not want.`,
+      textContent: `Found ${items.length} dive activit${items.length === 1 ? "y" : "ies"} in ${state.batch.from?.slice(0, 10) ?? "?"} – ${state.batch.to?.slice(0, 10) ?? "?"}. Untick anything you do not want.`,
     }),
+    ...coverageNotes(state),
     list,
     element("div", { className: "row" }, [
       element("label", { htmlFor: "discipline", textContent: "Discipline" }),
@@ -260,7 +316,26 @@ function renderFinished(state) {
     element("p", {
       textContent: `${summary.done} synced · ${summary.review} to review · ${summary.failed} failed`,
     }),
+    ...coverageNotes(state),
   ];
+
+  // Only a window covered end to end advances the backfill; anything else keeps the marker
+  // where it was, and the next window will cover this ground again.
+  if (state.run?.windowComplete) {
+    nodes.push(
+      element("p", {
+        className: "muted",
+        textContent: `Window complete through ${state.batch?.to?.slice(0, 10)}. "Done" moves on to the next ${state.windowDays} days.`,
+      }),
+    );
+  } else if (review.length > 0 || summary.failed > 0) {
+    nodes.push(
+      element("p", {
+        className: "warn",
+        textContent: "This window is not finished, so the next one will start here again.",
+      }),
+    );
+  }
 
   if (review.length > 0) {
     nodes.push(element("h2", { textContent: "Needs your decision" }));
