@@ -1,0 +1,117 @@
+# Fit Sync
+
+A Chromium (MV3) extension that sends your **own** Garmin Connect dive activities to a
+dive-log service, by uploading the original FIT file.
+
+It runs inside the Garmin Connect session you are already signed into — it never asks for
+or stores a Garmin password. Destinations sit behind a provider registry; freediver.club is
+the first one implemented.
+
+Not affiliated with, endorsed by, or supported by Garmin Ltd. See [PRIVACY.md](./PRIVACY.md)
+for exactly what data it touches, and [PLAN.md](./PLAN.md) for the design and its open
+questions.
+
+## Install in developer mode
+
+1. Clone the repo:
+   ```bash
+   git clone git@github.com:fit-tools/chrome-fit-sync.git
+   ```
+2. Open `chrome://extensions` and turn on **Developer mode** (top right).
+3. Click **Load unpacked** and select the repository folder — the one containing
+   `manifest.json`, not `src/`.
+4. Pin it: puzzle-piece icon in the toolbar → pin **Fit Sync**. There is no custom icon yet,
+   so it shows the default placeholder.
+
+The extension is now installed but cannot do anything until it can reach an API.
+
+## Point it at an API
+
+`src/config.js` has an `ENVIRONMENT` constant at the top — `local`, `staging`, or
+`production`. It ships as `local`. After changing it, reload the extension (below).
+
+Running against `local` needs the API and the web app up:
+
+```bash
+cd path/to/freediver-club/web && ./dev.sh   # API on :3001, app on :3000
+```
+
+Pairing sends you to the URL the API composes from its own
+`WEARABLE_CONNECTION_REDIRECT_URL`, which locally is
+`http://app.local.home:3000/tools/workout-planner/profile/link-code/<code>`. That hostname
+has to resolve to localhost — the same `/etc/hosts` entry the Apple Watch dev flow uses.
+
+## Connect and sync
+
+1. Click the toolbar icon → **Connect** next to freediver.club.
+2. A 6-digit code appears. Click **Open approval page** and approve it while signed in to
+   the web app. The code expires after 5 minutes; use **New code** if it lapses.
+3. The extension polls in the background and flips to the connected state on its own. You
+   can close the popup while this happens.
+4. Open a `connect.garmin.com` tab and sign in.
+5. Click the icon → **Find dives**. Review the list, untick anything you do not want, pick a
+   discipline for the batch, and upload.
+6. Dives on a day that already has a workout land in a review queue for you to resolve —
+   attach to an existing workout, create a new one, or skip.
+
+The sync runs in the service worker, so closing the popup does not stop it. Reopening shows
+the run where it got to.
+
+## Developing
+
+**After editing code**, press the ↻ button on the extension's card in `chrome://extensions`.
+For changes to `src/content.js`, also reload the Garmin tab — the previously injected copy
+stays live until you do.
+
+**Logs:**
+
+| Where | How to open |
+|---|---|
+| Service worker (pairing, run loop, uploads) | the **service worker** link on the extension card |
+| Content script (all Garmin traffic) | DevTools console of the `connect.garmin.com` tab |
+| Popup | right-click the popup → **Inspect** |
+
+**Stored state** lives in `chrome.storage.local`. Inspect or clear it from the service
+worker console:
+
+```js
+await chrome.storage.local.get(null);   // everything
+await chrome.storage.local.clear();     // full reset, including the API key
+```
+
+Disconnecting from the popup removes the API key and profile; **Done** clears the current
+batch. The key is also revocable from the device list in your freediver.club profile.
+
+## Layout
+
+```
+manifest.json
+src/
+  config.js               environment switch, provider settings, Garmin params
+  lib/
+    fit-import-logic.js   pure calculations, ported from the planner app
+    storage.js            chrome.storage.local accessors and state enums
+    errors.js             ProviderError
+  providers/
+    provider.js           destination-provider interface and registry
+    freediver.js          link-code pairing plus API client
+  sources/
+    garmin.js             service-worker side of the Garmin source
+  content.js              isolated world on connect.garmin.com
+  background.js           pairing, discovery, upload run, review resolution
+  popup.html/js/css       the only UI
+```
+
+`background.js` is an ES module. **Content scripts cannot import**, so `src/content.js` is
+self-contained; its one duplicated helper is marked as a mirror.
+
+`src/lib/fit-import-logic.js` is a port of the planner app's `fitImportLogic.ts`, itself a
+1:1 port of Android's `FitImportLogic.kt`. Day windows, candidate filtering, duplicate
+routing and the discipline rule are meant to be identical across every client — **if the
+planner's copy changes, change this one too.**
+
+## Status
+
+Pre-release. Neither Garmin call has been exercised in a real signed-in session yet, so the
+first **Find dives** is where the design meets reality — see the open questions at the end
+of [PLAN.md](./PLAN.md).
