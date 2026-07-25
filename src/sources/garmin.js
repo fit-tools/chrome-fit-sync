@@ -11,30 +11,51 @@ import { config } from "../config.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** One ping. Resolves false rather than throwing when nothing is listening. */
+async function isAlive(tabId) {
+  try {
+    const pong = await chrome.tabs.sendMessage(tabId, { type: "PING" });
+    return pong?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A Garmin Connect tab with a live content script.
  *
- * An existing tab is reused so the user's own navigation is not disturbed; otherwise one
- * is opened in the background. The ping loop matters because a freshly created tab has no
- * content script until the document is ready.
+ * Every open Garmin tab is tried, not just the first: a stale tab left in another window
+ * would otherwise be picked and then waited on for twenty seconds while a perfectly good
+ * one sat next to it.
+ *
+ * A tab whose content script does not answer is usually not a broken tab — reloading the
+ * extension orphans the scripts already injected into open tabs, and the old copy cannot
+ * reply. That needs a tab reload, which is a different instruction from "sign in", so the
+ * two cases report differently.
  */
 export async function ensureTab() {
-  const [existing] = await chrome.tabs.query({ url: `${config.garmin.origin}/*` });
-  const tab =
-    existing ??
-    (await chrome.tabs.create({ url: config.garmin.activitiesUrl, active: false }));
+  const open = await chrome.tabs.query({ url: `${config.garmin.origin}/*` });
 
+  for (const tab of open) {
+    if (await isAlive(tab.id)) return tab.id;
+  }
+
+  if (open.length > 0) {
+    throw new Error(
+      open.length === 1
+        ? "The Garmin Connect tab is running an old copy of the extension. Reload that tab and try again."
+        : `None of the ${open.length} open Garmin Connect tabs answered. Reload one and try again.`,
+    );
+  }
+
+  // No Garmin tab at all — open one and wait for it to come up.
+  const tab = await chrome.tabs.create({ url: config.garmin.activitiesUrl, active: false });
   for (let attempt = 0; attempt < 40; attempt++) {
-    try {
-      const pong = await chrome.tabs.sendMessage(tab.id, { type: "PING" });
-      if (pong?.ok) return tab.id;
-    } catch {
-      // Content script not injected yet — keep waiting.
-    }
+    if (await isAlive(tab.id)) return tab.id;
     await sleep(500);
   }
   throw new Error(
-    "Could not reach connect.garmin.com. Open it, sign in, and try again.",
+    "Opened connect.garmin.com but it never responded. Check that you are signed in.",
   );
 }
 
