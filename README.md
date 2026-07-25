@@ -108,6 +108,22 @@ await chrome.storage.local.clear();     // full reset, including the API key
 Disconnecting from the popup removes the API key and profile; **Done** clears the current
 batch. The key is also revocable from the device list in your freediver.club profile.
 
+## Building the store package
+
+```bash
+npm run build      # → dist/ and fit-sync-<version>.zip
+```
+
+No dependencies; it needs Node and the `zip` command.
+
+The checked-in `manifest.json` asks for the localhost and staging API hosts so that flipping
+`ENVIRONMENT` is all a developer has to do. A published build must not carry them — they are
+permissions the shipped extension never exercises, which store review flags and which no
+honest justification covers. The build strips them, then refuses to produce a package if the
+result does not actually resolve to `https://api.freediver.club`.
+
+Upload the zip, not the folder. `dist/` and the zip are gitignored.
+
 ## Layout
 
 ```
