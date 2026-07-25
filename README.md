@@ -8,8 +8,13 @@ or stores a Garmin password. Destinations sit behind a provider registry, so the
 itself knows nothing about any particular service.
 
 Not affiliated with, endorsed by, or supported by Garmin Ltd. See [PRIVACY.md](./PRIVACY.md)
-for exactly what data it touches, and [PLAN.md](./PLAN.md) for the design and its open
-questions.
+for exactly what data it touches.
+
+**Why a browser extension and not the Garmin API?** Garmin's partner Activity API does not
+expose dive activities at all — Appendix A of the Activity API spec lists no DIVING, APNEA,
+FREEDIVING or SCUBA type, and a pull with a valid token returns nothing for them. The
+sanctioned server-to-server feed cannot carry this data. The FIT file behind Garmin
+Connect's own "Export Original" button can.
 
 ## Install in developer mode
 
@@ -131,6 +136,12 @@ planner's copy changes, change this one too.**
 
 ## Status
 
-Pre-release. Neither Garmin call has been exercised in a real signed-in session yet, so the
-first **Find dives** is where the design meets reality — see the open questions at the end
-of [PLAN.md](./PLAN.md).
+Pre-release. Two calls in `src/content.js` have never been exercised in a real signed-in
+session, so the first **Find dives** is where the design meets reality:
+
+- `GET /activitylist-service/activities/search/activities` — assumed to answer on session
+  cookies. If it demands a bearer token, the content script falls back to the one Garmin's
+  own web app keeps in same-origin `localStorage`, used for that request and never stored or
+  sent anywhere.
+- `GET /download-service/files/activity/{id}` — assumed to return a zip containing the FIT,
+  or the raw FIT. Both are handled; neither is confirmed.
