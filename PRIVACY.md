@@ -2,7 +2,7 @@
 
 **Effective date:** 25 July 2026
 **Extension:** Fit Sync (Chrome/Chromium browser extension)
-**Contact:** `[FILL IN — the address users should write to]`
+**Contact:** [GitHub issues](https://github.com/fit-tools/chrome-fit-sync/issues)
 
 Fit Sync copies dive activities out of your own Garmin Connect account and sends them to a
 dive-log service that you connect it to. This policy describes every piece of data it
@@ -77,6 +77,20 @@ purpose described at the top of this policy.
 | `storage` | Keep the API key and sync progress described above |
 | `tabs` | Find or open the Garmin Connect tab the sync runs in |
 | `alarms` | Resume an interrupted sync |
+
+## Contact
+
+Fit Sync is an open-source project with no individual owner or support desk. Questions about
+this policy, and anything else about the extension, go to
+[GitHub issues](https://github.com/fit-tools/chrome-fit-sync/issues).
+
+Issues are public, so do not post an API key, a Garmin credential, or anything else private
+in one.
+
+You do not need to contact anyone to exercise any right described here. Everything Fit Sync
+holds about you is on your own computer and is removed by uninstalling the extension, and the
+key it uses is revoked from the connected service's own device list — neither needs our
+involvement, and neither is something we could do on your behalf.
 
 ## Changes
 
