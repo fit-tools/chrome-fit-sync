@@ -66,9 +66,12 @@ export const config = {
      * as the whole picture.
      */
     maxDivesPerRun: 100,
-    /** Width of one backfill window. The popup steps through history this much at a time. */
-    windowDays: 90,
+    /**
+     * Width of one backfill window. The popup steps through history this much at a time.
+     * 120 days from the history start below lands the first window on 2024-04-30.
+     */
+    windowDays: 120,
     /** Where a backfill starts when the user has never synced before. */
-    historyStart: "2023-01-01",
+    historyStart: "2024-01-01",
   },
 };
