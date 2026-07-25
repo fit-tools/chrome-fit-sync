@@ -187,9 +187,14 @@ requests carry no `Authorization` header, so neither do these.
 - `GET /gc-api/activitylist-service/activities/search/activities?limit&start`
 - `GET /gc-api/download-service/files/activity/{id}` → a zip containing the FIT
 
-The `/gc-api` prefix matters: the bare service paths answer `403` even with a valid session.
-Where a `csrf` cookie is present its value is echoed as a `connect-csrf-token` header, which
-is what the web app does.
+Two details are load-bearing, and both present as `403` when missing — easy to mistake for an
+auth problem, since the request is otherwise byte-identical to the web app's own:
+
+- the **`/gc-api` prefix**; the bare service paths are refused
+- the **`connect-csrf-token` header**, whose value comes from the
+  `<meta name="csrf-token">` the server renders into the page. It appears nowhere else —
+  not in a cookie, not in local or session storage, not in IndexedDB, and never in a
+  response body or header.
 
 ## Status
 

@@ -31,21 +31,26 @@ const DIVE_TYPE_KEY_PATTERNS = ["diving", "apnea", "freedive"];
  * ------------------------------------------------------------------ */
 
 /**
- * The CSRF token Garmin's web app echoes on its service calls.
+ * The CSRF token Garmin's services require, read from the `<meta name="csrf-token">`
+ * the server renders into the page.
  *
- * It is the usual double-submit pattern — the value lives in a cookie the page
- * can read and is repeated as a header — so this reads it from `document.cookie`
- * rather than knowing the name up front, which keeps working if Garmin renames
- * it. Returns null when there is no such cookie; the calls here are GETs and do
- * not appear to be rejected without it, so it is sent when present rather than
- * required.
+ * Without this header every `/gc-api` call answers 403, which is easy to mistake for
+ * an authentication problem: the request is otherwise byte-identical to the web app's
+ * own, cookies and all. The value is stable per user and appears nowhere else — not in
+ * a cookie, not in local or session storage, not in IndexedDB, and never in a response
+ * — so the meta tag is the only place to get it.
+ *
+ * The selector matches any meta whose name mentions csrf, and a cookie of the same
+ * shape is accepted as a fallback, so a rename on Garmin's side is survivable.
  */
 function readCsrfToken() {
+  const meta = document.querySelector('meta[name*="csrf" i]')?.content;
+  if (meta) return meta;
+
   for (const part of document.cookie.split(";")) {
     const separator = part.indexOf("=");
     if (separator === -1) continue;
-    const name = part.slice(0, separator).trim();
-    if (!/csrf/i.test(name)) continue;
+    if (!/csrf/i.test(part.slice(0, separator).trim())) continue;
     const value = decodeURIComponent(part.slice(separator + 1).trim());
     if (value) return value;
   }
@@ -54,11 +59,11 @@ function readCsrfToken() {
 
 /**
  * Fetches a Garmin service URL same-origin, on the session cookies the browser
- * already holds.
+ * already holds, plus the page's CSRF token.
  *
  * There is no bearer token involved: the web app's own requests carry no
- * `Authorization` header at all, so neither do these. Nothing reads the page's
- * storage, patches `fetch`, or observes its traffic.
+ * `Authorization` header at all, so neither do these. Nothing patches `fetch`,
+ * reads the page's JavaScript state, or observes its traffic.
  */
 async function garminFetch(url) {
   const headers = {};
@@ -110,7 +115,7 @@ async function listDiveActivities({ since, pageSize, maxPages }) {
         `Garmin activity list failed (${result.response.status}). ` +
           (result.response.status === 401
             ? "Open connect.garmin.com and sign in, then try again."
-            : "Garmin may have changed its web API."),
+            : "Reload the Garmin Connect tab and try again."),
       );
     }
 

@@ -36,9 +36,10 @@ Fit Sync stores the following in your browser's local extension storage
 | Your athlete profile's time zone, read from that service | To match each dive to the right calendar day |
 | The current batch: activity ids, names, types, dates, per-activity status, and the upload and workout identifiers returned by the service | So the sync can resume if the browser closes mid-run, and so the same dive is not uploaded twice |
 
-Fit Sync authenticates to Garmin with nothing but the session cookies your browser already
-holds. It does not read the page's storage, does not intercept the page's network traffic,
-and never handles a Garmin access token.
+Fit Sync authenticates to Garmin with the session cookies your browser already holds, plus
+the CSRF token Garmin publishes in the page itself (`<meta name="csrf-token">`), which its
+services require on every request. It does not read the page's storage, does not intercept
+the page's network traffic, and never handles a Garmin access token or password.
 
 ## What Fit Sync does **not** collect
 
