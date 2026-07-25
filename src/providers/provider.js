@@ -31,18 +31,12 @@ import { freediverProvider } from "./freediver.js";
 export { ProviderError } from "../lib/errors.js";
 
 /**
- * Everything the popup offers. Only `available` entries can be connected; the rest exist
- * so the service list reads as a list from the first release rather than a rebrand later.
+ * Everything the popup offers, in listed order. Entries whose status is not "available"
+ * are shown but cannot be connected.
+ *
+ * Adding a service here is all it takes for the popup to list it — see DESTINATIONS.md.
  */
-export const PROVIDERS = [
-  freediverProvider,
-  {
-    id: "generic-fit",
-    name: "Other services",
-    status: "coming-soon",
-    capabilities: { needsDiscipline: false, canCreateWorkout: false },
-  },
-];
+export const PROVIDERS = [freediverProvider];
 
 export function getProvider(id) {
   const provider = PROVIDERS.find((p) => p.id === id);
