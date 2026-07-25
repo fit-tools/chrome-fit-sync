@@ -11,7 +11,7 @@
  * endpoints are for developers editing this file, and are never surfaced in the popup. A
  * user must not be able to be talked into pointing their dives at another host.
  */
-const ENVIRONMENT = "production";
+const ENVIRONMENT = "local";
 
 const API_BASES = {
   local: "http://localhost:3001",

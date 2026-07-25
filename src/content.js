@@ -9,13 +9,21 @@
  *
  * Both are the account owner reading their own data. Nothing Garmin-side ever
  * leaves this script except the FIT bytes and the activity metadata the popup
- * shows; the session token in particular is never sent anywhere.
+ * shows.
  *
  * Content scripts cannot import ES modules, so the few constants shared with
  * config.js are duplicated below.
  */
 
 const GARMIN_ORIGIN = "https://connect.garmin.com";
+
+/**
+ * Garmin Connect's own web app calls its services through a `/gc-api` prefix.
+ * Hitting the bare service path (`/activitylist-service/...`) answers 403 even
+ * with a valid session, which is what made this look like an auth problem.
+ */
+const GARMIN_API = `${GARMIN_ORIGIN}/gc-api`;
+
 const DIVE_TYPE_KEY_PATTERNS = ["diving", "apnea", "freedive"];
 
 /* ------------------------------------------------------------------ *
@@ -23,65 +31,42 @@ const DIVE_TYPE_KEY_PATTERNS = ["diving", "apnea", "freedive"];
  * ------------------------------------------------------------------ */
 
 /**
- * Garmin Connect's own SPA calls its list API with a Bearer token it keeps in
- * same-origin localStorage. We try cookies first (the download endpoint is a
- * plain browser download and needs nothing else); only if the list call is
- * refused do we reuse the token the page already stored for this session.
+ * The CSRF token Garmin's web app echoes on its service calls.
  *
- * We read localStorage — we do not patch fetch/XHR and do not observe the
- * page's traffic. The token stays in this script's memory for the duration of
- * one request.
+ * It is the usual double-submit pattern — the value lives in a cookie the page
+ * can read and is repeated as a header — so this reads it from `document.cookie`
+ * rather than knowing the name up front, which keeps working if Garmin renames
+ * it. Returns null when there is no such cookie; the calls here are GETs and do
+ * not appear to be rejected without it, so it is sent when present rather than
+ * required.
  */
-function readSessionToken() {
-  for (const key of Object.keys(localStorage)) {
-    if (!/token/i.test(key)) continue;
-    const raw = localStorage.getItem(key);
-    if (!raw) continue;
-    try {
-      const parsed = JSON.parse(raw);
-      const token = parsed?.access_token ?? parsed?.accessToken;
-      if (typeof token === "string" && token.length > 20) return token;
-    } catch {
-      // Not JSON — a bare token string is also possible.
-      if (/^ey[A-Za-z0-9._-]+$/.test(raw)) return raw;
-    }
+function readCsrfToken() {
+  for (const part of document.cookie.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator === -1) continue;
+    const name = part.slice(0, separator).trim();
+    if (!/csrf/i.test(name)) continue;
+    const value = decodeURIComponent(part.slice(separator + 1).trim());
+    if (value) return value;
   }
   return null;
 }
 
-/** Headers Garmin's web app sends on its internal service calls. */
-function garminHeaders(token) {
-  const headers = {
-    NK: "NT",
-    "X-Requested-With": "XMLHttpRequest",
-    "DI-Backend": "connectapi.garmin.com",
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
-
 /**
- * Fetches a Garmin service URL same-origin on cookies; retries once with the
- * page's own session token when the cookie-only call is refused.
- * @returns {Promise<{ response: Response, usedToken: boolean }>}
+ * Fetches a Garmin service URL same-origin, on the session cookies the browser
+ * already holds.
+ *
+ * There is no bearer token involved: the web app's own requests carry no
+ * `Authorization` header at all, so neither do these. Nothing reads the page's
+ * storage, patches `fetch`, or observes its traffic.
  */
 async function garminFetch(url) {
-  let response = await fetch(url, {
-    credentials: "include",
-    headers: garminHeaders(null),
-  });
-  if (response.status !== 401 && response.status !== 403) {
-    return { response, usedToken: false };
-  }
+  const headers = {};
+  const csrf = readCsrfToken();
+  if (csrf) headers["connect-csrf-token"] = csrf;
 
-  const token = readSessionToken();
-  if (!token) return { response, usedToken: false };
-
-  response = await fetch(url, {
-    credentials: "include",
-    headers: garminHeaders(token),
-  });
-  return { response, usedToken: true };
+  const response = await fetch(url, { credentials: "include", headers });
+  return { response };
 }
 
 /**
@@ -113,19 +98,19 @@ function isDiveActivity(activity) {
 async function listDiveActivities({ since, pageSize, maxPages }) {
   const sinceMs = since ? Date.parse(since) : null;
   const dives = [];
-  let usedToken = false;
 
   for (let page = 0; page < maxPages; page++) {
     const url =
-      `${GARMIN_ORIGIN}/activitylist-service/activities/search/activities` +
+      `${GARMIN_API}/activitylist-service/activities/search/activities` +
       `?limit=${pageSize}&start=${page * pageSize}`;
     const result = await garminFetch(url);
-    usedToken = usedToken || result.usedToken;
 
     if (!result.response.ok) {
       throw new Error(
         `Garmin activity list failed (${result.response.status}). ` +
-          "Open connect.garmin.com and make sure you are signed in.",
+          (result.response.status === 401
+            ? "Open connect.garmin.com and sign in, then try again."
+            : "Garmin may have changed its web API."),
       );
     }
 
@@ -155,7 +140,7 @@ async function listDiveActivities({ since, pageSize, maxPages }) {
     if (reachedCutoff || batch.length < pageSize) break;
   }
 
-  return { dives, usedToken };
+  return { dives };
 }
 
 /* ------------------------------------------------------------------ *
@@ -254,7 +239,7 @@ function toBase64(bytes) {
  * This is the same URL the "Export Original" button uses — plain cookie auth.
  */
 async function fetchActivityFit(activityId) {
-  const url = `${GARMIN_ORIGIN}/download-service/files/activity/${activityId}`;
+  const url = `${GARMIN_API}/download-service/files/activity/${activityId}`;
   const { response } = await garminFetch(url);
   if (!response.ok) {
     throw new Error(`Garmin export failed (${response.status})`);

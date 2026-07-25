@@ -178,14 +178,20 @@ self-contained; its one duplicated helper is marked as a mirror.
 routing and the discipline rule are meant to be identical across every client — **if the
 planner's copy changes, change this one too.**
 
+## How it talks to Garmin
+
+Two calls, both same-origin from the content script, both authenticated by the session
+cookies your browser already holds. There is no access token involved — Garmin Connect's own
+requests carry no `Authorization` header, so neither do these.
+
+- `GET /gc-api/activitylist-service/activities/search/activities?limit&start`
+- `GET /gc-api/download-service/files/activity/{id}` → a zip containing the FIT
+
+The `/gc-api` prefix matters: the bare service paths answer `403` even with a valid session.
+Where a `csrf` cookie is present its value is echoed as a `connect-csrf-token` header, which
+is what the web app does.
+
 ## Status
 
-Pre-release. Two calls in `src/content.js` have never been exercised in a real signed-in
-session, so the first **Find dives** is where the design meets reality:
-
-- `GET /activitylist-service/activities/search/activities` — assumed to answer on session
-  cookies. If it demands a bearer token, the content script falls back to the one Garmin's
-  own web app keeps in same-origin `localStorage`, used for that request and never stored or
-  sent anywhere.
-- `GET /download-service/files/activity/{id}` — assumed to return a zip containing the FIT,
-  or the raw FIT. Both are handled; neither is confirmed.
+Pre-release. The two calls above are confirmed against a real signed-in session; a full
+discover → upload → associate run has not been completed end to end yet.
