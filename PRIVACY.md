@@ -1,0 +1,90 @@
+# Fit Sync — Privacy Policy
+
+**Effective date:** 25 July 2026
+**Extension:** Fit Sync (Chrome/Chromium browser extension)
+**Contact:** `[FILL IN — the address users should write to]`
+
+Fit Sync copies dive activities out of your own Garmin Connect account and sends them to a
+dive-log service that you connect it to. This policy describes every piece of data it
+touches.
+
+## What Fit Sync does with your data
+
+**It runs in your own Garmin Connect session.** Fit Sync never asks for, sees, or stores
+your Garmin username or password. When you press "Find dives", it uses the session you are
+already signed into in your browser to:
+
+- read the list of your dive activities — activity id, name, activity type, and start time;
+- download the original FIT file of each activity you choose to sync, using the same export
+  path as Garmin Connect's own "Export Original" button.
+
+**It sends those FIT files only to the service you connected.** Nothing else is uploaded,
+and nothing is uploaded until you have reviewed the list of activities and pressed the
+upload button. You can remove any activity from that list before it is sent.
+
+**It sends nothing anywhere else.** Fit Sync has no analytics, no telemetry, no crash
+reporting, and no servers of its own. No data is sent to the extension's developers.
+
+## Data stored on your computer
+
+Fit Sync stores the following in your browser's local extension storage
+(`chrome.storage.local`). It never leaves your computer except as described above:
+
+| Data | Why |
+|---|---|
+| The API key issued by the service you connected | To upload on your behalf |
+| Your athlete profile's time zone, read from that service | To match each dive to the right calendar day |
+| The current batch: activity ids, names, types, dates, per-activity status, and the upload and workout identifiers returned by the service | So the sync can resume if the browser closes mid-run, and so the same dive is not uploaded twice |
+
+## Access to Garmin's session token
+
+If Garmin refuses the activity-list request when it is authenticated by browser cookies
+alone, Fit Sync falls back to the access token that Garmin Connect's own web app has already
+stored in that page's `localStorage`, and uses it for that one request. This token is held
+in memory for the duration of the request, is never written to storage, and is never
+transmitted to the connected service, to the extension's developers, or to anyone else.
+
+## What Fit Sync does **not** collect
+
+- Browsing history, page contents, or activity on any site other than Garmin Connect
+- Passwords or credentials of any kind
+- Location, contacts, financial information, or health data beyond the dive activities you
+  explicitly choose to sync
+- Anything at all for advertising
+
+Fit Sync does not sell or transfer your data to third parties, does not use it for
+advertising or credit assessment, and does not use it for any purpose other than the single
+purpose described at the top of this policy.
+
+## Retention and deletion
+
+- **Local data:** removing the extension from your browser deletes everything it stored.
+  Pressing "Disconnect" in the extension removes the stored API key and time zone; pressing
+  "Done" clears the current batch.
+- **Uploaded dives:** once a FIT file has been sent, it belongs to your account on the
+  service you connected, and that service's own privacy policy and deletion controls apply.
+  Fit Sync cannot delete it for you.
+- **The API key:** it is issued by the connected service and can be revoked there at any
+  time, from the device list in your account. Revoking it stops Fit Sync from uploading
+  anything further.
+
+## Permissions and why they are needed
+
+| Permission | Reason |
+|---|---|
+| `https://connect.garmin.com/*` | Read your own dive activity list and download your own FIT exports |
+| The connected service's API host | Upload FIT files and link them to your workouts |
+| `storage` | Keep the API key and sync progress described above |
+| `tabs` | Find or open the Garmin Connect tab the sync runs in |
+| `alarms` | Resume an interrupted sync |
+
+## Changes
+
+If this policy changes, the effective date above changes with it, and the new version
+replaces this file in the extension's public repository.
+
+## Not affiliated with Garmin
+
+Fit Sync is an independent tool. It is not made, endorsed, or supported by Garmin Ltd. or
+its subsidiaries. "Garmin" and "Garmin Connect" are used only to describe what the extension
+works with.
