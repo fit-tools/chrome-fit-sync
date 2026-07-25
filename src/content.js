@@ -1,0 +1,299 @@
+/**
+ * Content script — isolated world on connect.garmin.com.
+ *
+ * Everything that touches Garmin runs here, same-origin, inside the session the
+ * user already has open. Two jobs:
+ *
+ *   1. list the user's own dive activities
+ *   2. download one activity's *original* FIT (the "Export Original" file)
+ *
+ * Both are the account owner reading their own data. Nothing Garmin-side ever
+ * leaves this script except the FIT bytes and the activity metadata the popup
+ * shows; the session token in particular is never sent anywhere.
+ *
+ * Content scripts cannot import ES modules, so the few constants shared with
+ * config.js are duplicated below.
+ */
+
+const GARMIN_ORIGIN = "https://connect.garmin.com";
+const DIVE_TYPE_KEY_PATTERNS = ["diving", "apnea", "freedive"];
+
+/* ------------------------------------------------------------------ *
+ * Garmin API access
+ * ------------------------------------------------------------------ */
+
+/**
+ * Garmin Connect's own SPA calls its list API with a Bearer token it keeps in
+ * same-origin localStorage. We try cookies first (the download endpoint is a
+ * plain browser download and needs nothing else); only if the list call is
+ * refused do we reuse the token the page already stored for this session.
+ *
+ * We read localStorage — we do not patch fetch/XHR and do not observe the
+ * page's traffic. The token stays in this script's memory for the duration of
+ * one request.
+ */
+function readSessionToken() {
+  for (const key of Object.keys(localStorage)) {
+    if (!/token/i.test(key)) continue;
+    const raw = localStorage.getItem(key);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      const token = parsed?.access_token ?? parsed?.accessToken;
+      if (typeof token === "string" && token.length > 20) return token;
+    } catch {
+      // Not JSON — a bare token string is also possible.
+      if (/^ey[A-Za-z0-9._-]+$/.test(raw)) return raw;
+    }
+  }
+  return null;
+}
+
+/** Headers Garmin's web app sends on its internal service calls. */
+function garminHeaders(token) {
+  const headers = {
+    NK: "NT",
+    "X-Requested-With": "XMLHttpRequest",
+    "DI-Backend": "connectapi.garmin.com",
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+/**
+ * Fetches a Garmin service URL same-origin on cookies; retries once with the
+ * page's own session token when the cookie-only call is refused.
+ * @returns {Promise<{ response: Response, usedToken: boolean }>}
+ */
+async function garminFetch(url) {
+  let response = await fetch(url, {
+    credentials: "include",
+    headers: garminHeaders(null),
+  });
+  if (response.status !== 401 && response.status !== 403) {
+    return { response, usedToken: false };
+  }
+
+  const token = readSessionToken();
+  if (!token) return { response, usedToken: false };
+
+  response = await fetch(url, {
+    credentials: "include",
+    headers: garminHeaders(token),
+  });
+  return { response, usedToken: true };
+}
+
+/**
+ * Garmin writes `startTimeGMT` as `"YYYY-MM-DD HH:mm:ss"` — UTC, but with no zone marker,
+ * so a bare `Date.parse` would read it as local time. Mirrored in sources/garmin.js.
+ * @returns {number | null} epoch milliseconds
+ */
+function parseGarminUtc(value) {
+  if (!value) return null;
+  const normalised = String(value).trim().replace(" ", "T");
+  const ms = Date.parse(
+    /[zZ]|[+-]\d{2}:?\d{2}$/.test(normalised) ? normalised : `${normalised}Z`,
+  );
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function isDiveActivity(activity) {
+  const typeKey = activity?.activityType?.typeKey ?? "";
+  const parentKey = activity?.activityType?.parentTypeId ?? "";
+  const haystack = `${typeKey} ${parentKey}`.toLowerCase();
+  return DIVE_TYPE_KEY_PATTERNS.some((pattern) => haystack.includes(pattern));
+}
+
+/**
+ * Walks the activity list newest-first and returns the dive activities.
+ * @param {{ since?: string, pageSize: number, maxPages: number }} options
+ *   `since` is an ISO date; activities that started before it stop the walk.
+ */
+async function listDiveActivities({ since, pageSize, maxPages }) {
+  const sinceMs = since ? Date.parse(since) : null;
+  const dives = [];
+  let usedToken = false;
+
+  for (let page = 0; page < maxPages; page++) {
+    const url =
+      `${GARMIN_ORIGIN}/activitylist-service/activities/search/activities` +
+      `?limit=${pageSize}&start=${page * pageSize}`;
+    const result = await garminFetch(url);
+    usedToken = usedToken || result.usedToken;
+
+    if (!result.response.ok) {
+      throw new Error(
+        `Garmin activity list failed (${result.response.status}). ` +
+          "Open connect.garmin.com and make sure you are signed in.",
+      );
+    }
+
+    const batch = await result.response.json();
+    if (!Array.isArray(batch) || batch.length === 0) break;
+
+    let reachedCutoff = false;
+    for (const activity of batch) {
+      const startedAtGMT = activity.startTimeGMT ?? null;
+      const startedMs = parseGarminUtc(startedAtGMT);
+      if (sinceMs !== null && startedMs !== null && startedMs < sinceMs) {
+        reachedCutoff = true;
+        break;
+      }
+      if (!isDiveActivity(activity)) continue;
+      dives.push({
+        activityId: String(activity.activityId),
+        name: activity.activityName ?? null,
+        typeKey: activity.activityType?.typeKey ?? null,
+        /** UTC instant, but written without a zone marker — see parseGarminUtc. */
+        startedAtGMT,
+        /** The dive computer's wall clock. Display only; never parsed as an instant. */
+        startedAtLocal: activity.startTimeLocal ?? null,
+      });
+    }
+
+    if (reachedCutoff || batch.length < pageSize) break;
+  }
+
+  return { dives, usedToken };
+}
+
+/* ------------------------------------------------------------------ *
+ * FIT download + zip extraction
+ * ------------------------------------------------------------------ */
+
+const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04]; // "PK\x03\x04"
+
+function looksLikeZip(bytes) {
+  return ZIP_MAGIC.every((byte, index) => bytes[index] === byte);
+}
+
+/** A FIT file carries the ASCII tag ".FIT" at offset 8 of its header. */
+function looksLikeFit(bytes) {
+  return (
+    bytes[8] === 0x2e && bytes[9] === 0x46 && bytes[10] === 0x49 && bytes[11] === 0x54
+  );
+}
+
+/**
+ * Minimal zip reader: finds the first `.fit` member and returns its bytes.
+ * Only the two methods Garmin's export uses are supported — stored (0) and
+ * deflate (8), the latter via the platform's DecompressionStream.
+ */
+async function extractFitFromZip(buffer) {
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+
+  // End of central directory: scan back over the (max 64 KiB) comment field.
+  let eocd = -1;
+  const scanFloor = Math.max(0, bytes.length - 66_000);
+  for (let i = bytes.length - 22; i >= scanFloor; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd === -1) throw new Error("Garmin export is not a readable zip");
+
+  const entryCount = view.getUint16(eocd + 10, true);
+  let offset = view.getUint32(eocd + 16, true);
+
+  for (let entry = 0; entry < entryCount; entry++) {
+    if (view.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error("Corrupt zip central directory");
+    }
+    const method = view.getUint16(offset + 10, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const name = new TextDecoder().decode(
+      bytes.subarray(offset + 46, offset + 46 + nameLength),
+    );
+
+    if (name.toLowerCase().endsWith(".fit")) {
+      // The local header repeats the name and carries its own extra field.
+      if (view.getUint32(localOffset, true) !== 0x04034b50) {
+        throw new Error("Corrupt zip local header");
+      }
+      const localNameLength = view.getUint16(localOffset + 26, true);
+      const localExtraLength = view.getUint16(localOffset + 28, true);
+      const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+      const data = bytes.subarray(dataStart, dataStart + compressedSize);
+
+      if (method === 0) return { name, bytes: data };
+      if (method === 8) {
+        const stream = new Blob([data])
+          .stream()
+          .pipeThrough(new DecompressionStream("deflate-raw"));
+        const inflated = await new Response(stream).arrayBuffer();
+        return { name, bytes: new Uint8Array(inflated) };
+      }
+      throw new Error(`Unsupported zip compression method ${method}`);
+    }
+
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+
+  throw new Error("Garmin export contained no .fit file");
+}
+
+/** base64 so the bytes survive chrome.runtime structured messaging. */
+function toBase64(bytes) {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Downloads one activity's original export and returns the FIT inside it.
+ * This is the same URL the "Export Original" button uses — plain cookie auth.
+ */
+async function fetchActivityFit(activityId) {
+  const url = `${GARMIN_ORIGIN}/download-service/files/activity/${activityId}`;
+  const { response } = await garminFetch(url);
+  if (!response.ok) {
+    throw new Error(`Garmin export failed (${response.status})`);
+  }
+
+  const buffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+
+  if (looksLikeZip(bytes)) {
+    const fit = await extractFitFromZip(buffer);
+    return { fileName: fit.name, base64: toBase64(fit.bytes) };
+  }
+  if (looksLikeFit(bytes)) {
+    return { fileName: `${activityId}.fit`, base64: toBase64(bytes) };
+  }
+  throw new Error("Garmin returned neither a zip nor a FIT file");
+}
+
+/* ------------------------------------------------------------------ *
+ * Message bridge
+ * ------------------------------------------------------------------ */
+
+const handlers = {
+  PING: async () => ({ ready: true }),
+  LIST_DIVES: (message) =>
+    listDiveActivities({
+      since: message.since,
+      pageSize: message.pageSize ?? 50,
+      maxPages: message.maxPages ?? 20,
+    }),
+  FETCH_FIT: (message) => fetchActivityFit(message.activityId),
+};
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  const handler = handlers[message?.type];
+  if (!handler) return false;
+
+  handler(message)
+    .then((data) => sendResponse({ ok: true, data }))
+    .catch((error) => sendResponse({ ok: false, error: String(error?.message ?? error) }));
+  return true; // keep the channel open for the async reply
+});
