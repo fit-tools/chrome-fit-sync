@@ -130,44 +130,102 @@ function renderPairing(state) {
   return nodes;
 }
 
+/** The chosen search mode. Lives only while the popup is open. */
+let searchMode = "lastSync";
+
 /**
- * The window picker.
+ * What to search: everything new, everything since a date, or one window.
  *
- * History is backfilled a window at a time rather than in one run, so the dates are
- * pre-filled with the next stretch — starting where the last completed window ended — and
- * the user can override either end.
+ * The everyday case is the first — sign in, press once, take whatever has appeared since
+ * last time. The other two exist for backfilling, which is a different job: open-ended from
+ * a date, or a window that can be stepped through history.
+ *
+ * None of them caps the result: whatever the window holds is what gets synced.
  */
 function renderReady(state) {
   const suggested = state.suggestedWindow;
+  // With nothing synced yet, "since the last sync" has no anchor and is not a useful
+  // default; fall back to a window.
+  if (!state.syncedThrough && searchMode === "lastSync") searchMode = "range";
+
   const from = element("input", { type: "date", id: "from", value: suggested.from });
   const to = element("input", { type: "date", id: "to", value: suggested.to });
+  const since = element("input", {
+    type: "date",
+    id: "since",
+    value: state.syncedThrough?.slice(0, 10) ?? state.historyStart,
+  });
 
   const find = element("button", { className: "primary", textContent: "Find dives" });
   onClick(find, () => {
-    if (from.value && to.value && from.value >= to.value) {
+    if (searchMode === "range" && from.value && to.value && from.value >= to.value) {
       throw new Error("The end date has to be after the start date");
     }
-    return send("DISCOVER", { from: from.value || undefined, to: to.value || undefined });
+    if (searchMode === "since" && !since.value) throw new Error("Pick a date to search from");
+    return send("DISCOVER", {
+      mode: searchMode,
+      from: searchMode === "since" ? since.value : from.value || undefined,
+      to: searchMode === "range" ? to.value || undefined : undefined,
+    });
   });
 
   const nodes = [];
 
-  if (state.syncedThrough) {
-    nodes.push(
-      element("p", {
-        className: "muted",
-        textContent: suggested.caughtUp
-          ? `Synced through ${suggested.from}. Nothing newer yet.`
-          : `Synced through ${suggested.from}. Next ${state.windowDays} days below.`,
-      }),
-    );
-  } else {
-    nodes.push(
-      element("p", {
-        className: "muted",
-        textContent: `Backfill ${state.windowDays} days at a time — each window picks up where the last finished.`,
-      }),
-    );
+  const modes = [
+    {
+      id: "lastSync",
+      label: "New dives only",
+      disabled: !state.syncedThrough,
+      hint: state.syncedThrough
+        ? `Everything after ${state.syncedThrough.slice(0, 10)}.`
+        : "Nothing synced yet. Use one of the options below first.",
+      fields: [],
+    },
+    {
+      id: "since",
+      label: "Since a date",
+      hint: "Every dive from that date onwards, newest first.",
+      fields: [element("label", { htmlFor: "since", textContent: "From" }), since],
+    },
+    {
+      id: "range",
+      label: "A date range",
+      hint: 'Completing a range moves "New dives only" forward to its end.',
+      fields: [
+        element("label", { htmlFor: "from", textContent: "From" }),
+        from,
+        element("label", { htmlFor: "to", textContent: "to" }),
+        to,
+      ],
+    },
+  ];
+
+  for (const mode of modes) {
+    const radio = element("input", {
+      type: "radio",
+      name: "mode",
+      id: `mode-${mode.id}`,
+      checked: searchMode === mode.id,
+      disabled: Boolean(mode.disabled),
+    });
+    radio.addEventListener("change", () => {
+      searchMode = mode.id;
+      void refresh();
+    });
+
+    const block = element("div", { className: "mode" }, [
+      element("div", { className: "row" }, [
+        radio,
+        element("label", { htmlFor: `mode-${mode.id}`, textContent: mode.label }),
+      ]),
+      element("p", { className: "hint", textContent: mode.hint }),
+    ]);
+    // Only the selected mode shows its inputs, so there is never a date field on screen
+    // that the search will ignore.
+    if (searchMode === mode.id && mode.fields.length > 0) {
+      block.append(element("div", { className: "row indent" }, mode.fields));
+    }
+    nodes.push(block);
   }
 
   const language = element("select", { id: "language" });
@@ -191,12 +249,6 @@ function renderReady(state) {
   });
 
   nodes.push(
-    element("div", { className: "row" }, [
-      element("label", { htmlFor: "from", textContent: "From" }),
-      from,
-      element("label", { htmlFor: "to", textContent: "to" }),
-      to,
-    ]),
     element("div", { className: "row" }, [
       element("label", { htmlFor: "language", textContent: "Workout names" }),
       language,
@@ -236,11 +288,6 @@ function coverageNotes(state) {
   const coverage = state.batch?.coverage;
   if (!coverage) return [];
   const notes = [];
-  if (coverage.overCap) {
-    notes.push(
-      `This window holds ${coverage.found} dives; showing the newest ${coverage.kept}. Narrow the window to reach the rest.`,
-    );
-  }
   if (coverage.reachedPageLimit) {
     notes.push(
       `Garmin's activity list ran out before reaching the start of this window (${coverage.scanned} activities read), so older dives in it are missing. Try a window closer to today.`,
@@ -321,7 +368,12 @@ function renderDiscovery(state) {
 
   return [
     element("p", {
-      textContent: `Found ${items.length} dive activit${items.length === 1 ? "y" : "ies"} in ${state.batch.from?.slice(0, 10) ?? "?"} – ${state.batch.to?.slice(0, 10) ?? "?"}. Untick anything you do not want.`,
+      textContent:
+        `Found ${items.length} dive activit${items.length === 1 ? "y" : "ies"} ` +
+        (state.batch.to
+          ? `in ${state.batch.from?.slice(0, 10)} – ${state.batch.to.slice(0, 10)}`
+          : `since ${state.batch.from?.slice(0, 10) ?? "the start"}`) +
+        ". Untick anything you do not want.",
     }),
     ...coverageNotes(state),
     list,
@@ -387,10 +439,13 @@ function renderFinished(state) {
   // Only a window covered end to end advances the backfill; anything else keeps the marker
   // where it was, and the next window will cover this ground again.
   if (state.run?.windowComplete) {
+    const through = (state.batch?.to ?? state.batch?.createdAt)
+      ? new Date(state.batch.to ?? state.batch.createdAt).toISOString().slice(0, 10)
+      : null;
     nodes.push(
       element("p", {
         className: "muted",
-        textContent: `Window complete through ${state.batch?.to?.slice(0, 10)}. "Done" moves on to the next ${state.windowDays} days.`,
+        textContent: `Complete through ${through}. "New dives only" now starts from there.`,
       }),
     );
   } else if (review.length > 0 || summary.failed > 0) {

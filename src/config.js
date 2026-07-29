@@ -68,13 +68,9 @@ export const config = {
      * held at a time.
      */
     concurrency: 5,
-    /**
-     * Most dives one run will handle. Backfilling years of history is done a window at a
-     * time rather than in one enormous run, so this is a ceiling on a single window — and
-     * when a window exceeds it the popup says so instead of presenting a truncated list
-     * as the whole picture.
-     */
-    maxDivesPerRun: 100,
+    // There is deliberately no cap on dives per run: whatever a window holds gets synced.
+    // The only bound on a search is `garmin.maxPages` above, which limits how far back the
+    // *activity* walk reads, and is reported when hit rather than truncating in silence.
     /**
      * Width of one backfill window. The popup steps through history this much at a time.
      * 120 days from the history start below lands the first window on 2024-04-30.

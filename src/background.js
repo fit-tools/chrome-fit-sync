@@ -122,7 +122,7 @@ async function pollPairing() {
  * Build a batch from the user's Garmin dive activities. Nothing is uploaded here — the
  * user reviews the list, discards rows, and picks a discipline first.
  */
-async function discover({ from, to }) {
+async function discover({ mode, from, to }) {
   // `busy` is this worker's memory; the persisted phase survives an eviction. Checking only
   // the former would let a new search wipe a batch that the resume alarm is about to pick
   // back up, leaving a run writing into items that no longer exist.
@@ -148,15 +148,13 @@ async function discover({ from, to }) {
     const tabId = await ensureTab();
     const { dives, scanned, reachedPageLimit } = await listDives({ tabId, from, to });
 
-    // Both ways this list can be incomplete are recorded and shown. A truncated list that
-    // looks complete is worse than a smaller window: the user would believe a stretch of
-    // history was synced when part of it was never even seen.
-    const overCap = dives.length > config.sync.maxDivesPerRun;
-    const kept = overCap ? dives.slice(0, config.sync.maxDivesPerRun) : dives;
-
+    // Every dive the window holds is kept. The one way this list can still be incomplete is
+    // the activity walk running out of pages, which is recorded and shown — a truncated list
+    // that looks complete is worse than a smaller window, because the user would believe a
+    // stretch of history was synced when part of it was never even seen.
     const items = {};
     const order = [];
-    for (const dive of kept) {
+    for (const dive of dives) {
       order.push(dive.activityId);
       items[dive.activityId] = {
         activityId: dive.activityId,
@@ -179,6 +177,7 @@ async function discover({ from, to }) {
     await write(KEYS.batch, {
       id: `${Date.now()}`,
       createdAt: Date.now(),
+      mode,
       from: from ?? null,
       to: to ?? null,
       discipline: null,
@@ -186,9 +185,7 @@ async function discover({ from, to }) {
       items,
       coverage: {
         found: dives.length,
-        kept: kept.length,
         scanned,
-        overCap,
         reachedPageLimit,
       },
     });
@@ -198,7 +195,7 @@ async function discover({ from, to }) {
       index: 0,
       error: null,
     });
-    return { found: dives.length, kept: kept.length, overCap, reachedPageLimit };
+    return { found: dives.length, reachedPageLimit };
   } catch (raw) {
     const error = await asUserFacing(raw);
     await patchRun({ phase: RUN_PHASE.idle, error: String(error?.message ?? error) });
@@ -250,17 +247,20 @@ async function startUpload({ resume = false } = {}) {
     const { stopped, handled } = await runPipeline(context, pending);
 
     // Advance the backfill only when the window was actually covered end to end. A window
-    // that was stopped, hit a cap or a page limit, or left rows failed or unresolved, must
+    // that was stopped, hit the activity page limit, or left rows failed or unresolved, must
     // not move the marker past history nobody has looked at.
     const settled = itemsInOrder(await read(KEYS.batch));
     const complete =
       !stopped &&
-      !batch.coverage?.overCap &&
       !batch.coverage?.reachedPageLimit &&
       settled.every(
         (item) => item.state === ITEM_STATE.done || item.state === ITEM_STATE.skipped,
       );
-    if (complete && batch.to) await write(KEYS.syncedThrough, batch.to);
+    // An open-ended sync has no end date, so what it actually covered is "everything up to
+    // the moment we asked Garmin". Using that instant keeps "since the last sync" moving
+    // forward; using now instead would claim the minutes the run itself took.
+    const coveredTo = batch.to ?? new Date(batch.createdAt).toISOString();
+    if (complete && coveredTo) await write(KEYS.syncedThrough, coveredTo);
 
     await patchRun({
       phase: RUN_PHASE.done,
@@ -725,11 +725,30 @@ async function suggestedWindow() {
 }
 
 /** A `YYYY-MM-DD` from a date input becomes the instant at UTC midnight. */
-function windowBoundsFrom({ from, to }) {
-  return {
-    from: from ? new Date(`${from}T00:00:00Z`).toISOString() : undefined,
-    to: to ? new Date(`${to}T00:00:00Z`).toISOString() : undefined,
-  };
+function atUtcMidnight(date) {
+  return date ? new Date(`${date}T00:00:00Z`).toISOString() : undefined;
+}
+
+/**
+ * Turn the popup's chosen mode into a window.
+ *
+ * - `range`      the window shown in the two date fields.
+ * - `since`      a start date with no end.
+ * - `lastSync`   the same, starting where the last completed sync finished. This is the
+ *                one-click case: sign in, press it, get whatever is new. With nothing
+ *                synced yet it falls back to the configured history start rather than
+ *                walking the whole account.
+ */
+async function windowForMode({ mode, from, to }) {
+  if (mode === "since") return { from: atUtcMidnight(from), to: undefined };
+  if (mode === "lastSync") {
+    const syncedThrough = await read(KEYS.syncedThrough);
+    return {
+      from: syncedThrough ?? atUtcMidnight(config.sync.historyStart),
+      to: undefined,
+    };
+  }
+  return { from: atUtcMidnight(from), to: atUtcMidnight(to) };
 }
 
 /**
@@ -851,7 +870,7 @@ const handlers = {
       : null,
     suggestedWindow: await suggestedWindow(),
     windowDays: config.sync.windowDays,
-    maxDivesPerRun: config.sync.maxDivesPerRun,
+    historyStart: config.sync.historyStart,
     language: await currentLanguage(),
     languages: LANGUAGES,
     providers: PROVIDERS.map(({ id, name, status, capabilities }) => ({
@@ -875,7 +894,10 @@ const handlers = {
     await write(KEYS.language, resolveLanguage(message.language));
     return await currentLanguage();
   },
-  DISCOVER: (message) => discover(windowBoundsFrom(message)),
+  DISCOVER: async (message) => {
+    const mode = message.mode ?? "range";
+    return discover({ mode, ...(await windowForMode({ ...message, mode })) });
+  },
   SET_SELECTION: async (message) =>
     updateItem(message.activityId, { selected: message.selected }),
   SET_DISCIPLINE: async (message) => {
