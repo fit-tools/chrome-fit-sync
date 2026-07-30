@@ -32,14 +32,22 @@ Fit Sync stores the following in your browser's local extension storage
 
 | Data | Why |
 |---|---|
-| The API key issued by the service you connected | To upload on your behalf |
+| The API key issued by the service you connected, and which of that service's environments issued it | To upload on your behalf |
+| A pairing code and approval link, while you are connecting | To complete the pairing; discarded as soon as it succeeds or expires |
 | Your athlete profile's time zone, read from that service | To match each dive to the right calendar day |
 | The current batch: activity ids, names, types, dates, per-activity status, and the upload and workout identifiers returned by the service | So the sync can resume if the browser closes mid-run, and so the same dive is not uploaded twice |
+| The identifiers of workouts created during the current sync | So a second dive on the same day is not attached to the first dive's workout |
+| How far back your dives have been synced | So "New dives only" knows where to start |
+| Your chosen language for workout names | A preference; it is kept when you disconnect |
 
 Fit Sync authenticates to Garmin with the session cookies your browser already holds, plus
-the CSRF token Garmin publishes in the page itself (`<meta name="csrf-token">`), which its
-services require on every request. It does not read the page's storage, does not intercept
-the page's network traffic, and never handles a Garmin access token or password.
+the CSRF token Garmin publishes in the page itself (`<meta name="csrf-token">`). If that tag
+is absent it looks for the same token among the cookies for connect.garmin.com. It reads
+nothing else from the page, does not intercept the page's network traffic, and never handles
+a Garmin access token or password.
+
+If no Garmin Connect tab is open when a sync starts, Fit Sync opens one in the background
+and closes it again if it does not load.
 
 ## What Fit Sync does **not** collect
 
@@ -56,8 +64,10 @@ purpose described at the top of this policy.
 ## Retention and deletion
 
 - **Local data:** removing the extension from your browser deletes everything it stored.
-  Pressing "Disconnect" in the extension removes the stored API key and time zone; pressing
-  "Done" clears the current batch.
+  Pressing "Disconnect" removes everything belonging to that account — the API key, the time
+  zone, the current batch, and the record of how far back you have synced — because none of
+  it is meaningful to a different account. Your language preference is kept. Pressing "Done"
+  clears the current batch only.
 - **Uploaded dives:** once a FIT file has been sent, it belongs to your account on the
   service you connected, and that service's own privacy policy and deletion controls apply.
   Fit Sync cannot delete it for you.
@@ -72,13 +82,20 @@ purpose described at the top of this policy.
 | `https://connect.garmin.com/*` | Read your own dive activity list and download your own FIT exports |
 | The connected service's API host | Upload FIT files and link them to your workouts |
 | `storage` | Keep the API key and sync progress described above |
-| `tabs` | Find or open the Garmin Connect tab the sync runs in |
 | `alarms` | Resume an interrupted sync |
+
+Fit Sync does **not** request the `tabs` permission. Finding the Garmin Connect tab the sync
+runs in is covered by the `https://connect.garmin.com/*` host permission above, which is
+limited to that one site — so the extension has no way to see any other tab you have open.
+
+The API key is stored unencrypted, like anything in `chrome.storage.local`. It is scoped to
+uploading dives on your behalf and you can revoke it at any time from the device list in
+your account on the connected service.
 
 ## Contact
 
-Fit Sync is an open-source project with no individual owner or support desk. Questions about
-this policy, and anything else about the extension, go to
+Fit Sync is an open-source project ([MIT](LICENSE)) with no individual owner or support desk.
+Questions about this policy, and anything else about the extension, go to
 [GitHub issues](https://github.com/fit-tools/chrome-fit-sync/issues).
 
 Issues are public, so do not post an API key, a Garmin credential, or anything else private

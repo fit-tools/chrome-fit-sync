@@ -12,7 +12,11 @@ Adding one means writing a single file and registering it. Nothing in `backgroun
 1. Write `src/providers/<your-service>.js` exporting one provider object (shape below).
 2. Add it to the `PROVIDERS` array in `src/providers/provider.js`.
 3. Add any settings it needs under `providers` in `src/config.js`.
-4. Add its API host to `host_permissions` in `manifest.json`.
+4. Add its API host to `host_permissions` in `manifest.json`. Note that `scripts/build.mjs`
+   strips any host that looks like a development one — anything on `http://`, or with
+   `staging.` in it — so a production host containing either would be **silently dropped
+   from the shipped build**. The build asserts the hosts it requires; add yours to
+   `REQUIRED_HOSTS` there so a mistake fails the build instead of the extension.
 5. Reload the extension. It appears in the popup's service list on its own.
 
 ## The provider object
@@ -40,7 +44,10 @@ export const yourProvider = {
 ```
 
 `cred` is the stored connection record — `{ providerId, apiKey, expiresAt, deviceName,
-connectedAt }`. Every method receives it; how you turn it into a request header is yours.
+connectedAt, environment }`. Every method receives it; how you turn it into a request header
+is yours. `environment` records which API issued the key: a key minted by a staging or local
+host is meaningless to production, and the rejection looks exactly like a revoked key, so
+the extension refuses to use a connection whose environment is not the one it is built for.
 
 ## Errors are part of the interface
 
@@ -57,8 +64,8 @@ The run loop branches on `status`, so getting these right matters more than the 
 | `importFit` | `409` | Treats it as **already uploaded**. Reads `error.details.uploadId`; if `details.workoutId` is also set the row is finished, otherwise it resumes at the day-matching step. |
 | `importFit` | anything else | Row fails, message shown verbatim. |
 | `createWorkout` | `null`, `≥500`, `408`, `429` | **Ambiguous** — the workout may exist. Never re-posted; the row goes to the review queue. |
-| `associate` | `409` | Already linked. Row is done. |
-| `associate` | `403` / `404` | Row goes to the review queue. |
+| `associate` | `409` | Already linked — possibly to a different workout. Row is done, and marked a duplicate. If `error.details.workoutId` is set the row records that workout; otherwise it records nothing rather than guessing. |
+| `associate` | anything else | Row goes to the review queue with the message shown verbatim. |
 
 The `409`-with-`details` contract on `importFit` is the important one. Fit Sync stores the
 `uploadId` locally, but if that is ever lost, re-uploading the same bytes and reading the id

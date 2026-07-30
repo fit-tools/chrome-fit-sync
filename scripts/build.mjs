@@ -14,7 +14,15 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -35,6 +43,17 @@ mkdirSync(dist, { recursive: true });
 // --- manifest: drop the dev hosts ---
 
 const manifest = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
+
+// The manifest's version is the one that ships, but package.json carries a copy and nothing
+// keeps them together. They had already drifted six commits' worth of work behind each
+// other; catching that here is cheaper than noticing after upload.
+const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+if (pkg.version !== manifest.version) {
+  throw new Error(
+    `package.json is ${pkg.version} but manifest.json is ${manifest.version} — bump both`,
+  );
+}
+
 const dropped = manifest.host_permissions.filter(isDevHost);
 manifest.host_permissions = manifest.host_permissions.filter((h) => !isDevHost(h));
 
@@ -45,7 +64,13 @@ for (const host of REQUIRED_HOSTS) {
 }
 
 writeFileSync(join(dist, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-cpSync(join(root, "src"), join(dist, "src"), { recursive: true });
+
+// Filtered rather than copied wholesale: a .DS_Store, an editor swapfile or a stray fixture
+// left under src/ would otherwise ship to users and show up in store review.
+cpSync(join(root, "src"), join(dist, "src"), {
+  recursive: true,
+  filter: (source) => !/(^|\/)(\.DS_Store|\..*\.sw[po]|.*~)$/.test(source),
+});
 
 // --- icons: copy exactly what the manifest asks for ---
 
@@ -59,6 +84,24 @@ const iconPaths = new Set([
 for (const iconPath of iconPaths) {
   mkdirSync(join(dist, dirname(iconPath)), { recursive: true });
   cpSync(join(root, iconPath), join(dist, iconPath));
+}
+
+// --- assert every module the build imports is actually in it ---
+
+// The package is assembled by copying, not bundling, so a module that never made it into
+// dist/ fails at load time in the user's browser rather than here. A popup whose very first
+// import 404s shows an empty panel and no error the user can act on. Static scan, because
+// actually importing background.js would run against a `chrome` global that does not exist
+// in node.
+for (const file of readdirSync(join(dist, "src"), { recursive: true })) {
+  if (!String(file).endsWith(".js")) continue;
+  const source = readFileSync(join(dist, "src", String(file)), "utf8");
+  for (const [, specifier] of source.matchAll(/(?:^|\n)\s*import[^"']*["'](\.[^"']+)["']/g)) {
+    const resolved = join(dist, "src", dirname(String(file)), specifier);
+    if (!existsSync(resolved)) {
+      throw new Error(`src/${file} imports ${specifier}, which is not in the build`);
+    }
+  }
 }
 
 // --- assert the build talks to production ---
@@ -85,7 +128,14 @@ for (const [id, settings] of Object.entries(config.providers)) {
 // --- zip ---
 
 const zipName = `fit-sync-${manifest.version}.zip`;
-rmSync(join(root, zipName), { force: true });
+
+// Every old package goes, not just the one about to be replaced. A zip left behind from an
+// earlier version sits next to the new one with nothing to tell them apart at upload time
+// but the filename — and the older it is, the more likely it predates a module the current
+// source imports, which makes it a package that installs and then dies on load.
+for (const entry of readdirSync(root)) {
+  if (/^fit-sync-.*\.zip$/.test(entry)) rmSync(join(root, entry), { force: true });
+}
 execFileSync("zip", ["-r", "-q", join(root, zipName), "manifest.json", "src", "icons"], {
   cwd: dist,
 });

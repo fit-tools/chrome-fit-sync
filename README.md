@@ -104,8 +104,10 @@ await chrome.storage.local.get(null);   // everything
 await chrome.storage.local.clear();     // full reset, including the API key
 ```
 
-Disconnecting from the popup removes the API key and profile; **Done** clears the current
-batch. The key is also revocable from the device list in your freediver.club profile.
+Disconnecting from the popup removes everything belonging to that account — the API key, the
+profile, the current batch, and the backfill marker — since none of it means anything to a
+different one. Your language preference survives. **Done** clears the current batch only. The
+key is also revocable from the device list in your freediver.club profile.
 
 ## Icons
 
@@ -158,8 +160,13 @@ src/
   config.js               environment switch, provider settings, Garmin params
   lib/
     fit-import-logic.js   pure calculations, ported from the planner app
+    workout-name.js       auto-naming for created workouts, in four languages
+    run-lease.js          who owns the upload run, and whether they still exist
+    run-progress.js       what is left to do, and when a window counts as covered
+    activity-window.js    where an activity falls relative to the searched window
     storage.js            chrome.storage.local accessors and state enums
     errors.js             ProviderError
+test/                     node --test; `npm test`
   providers/
     provider.js           destination-provider interface and registry
     freediver.js          link-code pairing plus API client
@@ -171,7 +178,9 @@ src/
 ```
 
 `background.js` is an ES module. **Content scripts cannot import**, so `src/content.js` is
-self-contained; its one duplicated helper is marked as a mirror.
+self-contained; each duplicated helper is marked as a mirror of the canonical copy under
+`src/lib/`. `test/activity-window.test.js` pulls one of those mirrors back out of the source
+and runs it against the same cases as the original, so the two cannot drift silently.
 
 `src/lib/fit-import-logic.js` is a port of the planner app's `fitImportLogic.ts`, itself a
 1:1 port of Android's `FitImportLogic.kt`. Day windows, candidate filtering, duplicate
@@ -192,11 +201,18 @@ auth problem, since the request is otherwise byte-identical to the web app's own
 
 - the **`/gc-api` prefix**; the bare service paths are refused
 - the **`connect-csrf-token` header**, whose value comes from the
-  `<meta name="csrf-token">` the server renders into the page. It appears nowhere else —
-  not in a cookie, not in local or session storage, not in IndexedDB, and never in a
-  response body or header.
+  `<meta name="csrf-token">` the server renders into the page. On a signed-in Connect page
+  that tag is where it lives — not in local or session storage, not in IndexedDB, and never
+  in a response body or header. `readCsrfToken` falls back to scanning the site's cookies
+  for one, which is defensive rather than a path Garmin is known to use.
 
 ## Status
 
-Pre-release. The two calls above are confirmed against a real signed-in session; a full
-discover → upload → associate run has not been completed end to end yet.
+Working. Pairing, discovery, upload, association and the review queue have all run end to
+end against a real freediver.club account and a real Garmin one.
+
+`npm test` covers the pure logic — day windows, plural forms, run ownership, window
+completeness, activity placement, and the ported import rules. What it cannot cover is the
+part that only exists in a browser: service-worker eviction and resume, the Garmin content
+script, and the popup. Those are checked by hand, so a release should include a run through
+the flow rather than a green test suite alone.
