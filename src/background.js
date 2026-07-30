@@ -13,18 +13,33 @@ import {
   ITEM_STATE,
   KEYS,
   RUN_PHASE,
+  acquireRun,
+  beginRun,
   itemsInOrder,
+  markPairingExpired,
+  onChange,
   patchRun,
   read,
+  releaseRun,
   rememberCreatedWorkout,
   remove,
+  renewRun,
+  setBatchDiscipline,
   updateItem,
   write,
   readAll,
 } from "./lib/storage.js";
+import { LEASE_RENEW_MS, leaseState } from "./lib/run-lease.js";
+import {
+  itemIsPending,
+  nextSyncedThrough,
+  visibleCandidates,
+  windowIsComplete,
+} from "./lib/run-progress.js";
 import {
   associationDiscipline,
   candidateWorkouts,
+  depthDisciplineOf,
   duplicateRoute,
   isAmbiguousCreateFailure,
   isoZ,
@@ -41,8 +56,19 @@ import { ensureTab, fetchFit, listDives, parseGarminUtc } from "./sources/garmin
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Guards against two runs in one worker generation; storage guards across generations. */
-let busy = false;
+/**
+ * Which worker generation this is. Diagnostics only — nothing branches on it, because a
+ * lease from another generation is not automatically dead (an extension update can have
+ * two alive for a moment) and the heartbeat already answers that question properly. It is
+ * here so a dump of storage says which worker wrote what.
+ */
+const WORKER_ID = crypto.randomUUID();
+
+/**
+ * Whether a search is running in *this* worker. See `resumeIfInterrupted` for why worker-
+ * local is the honest answer for a search and was the wrong one for a run.
+ */
+let searching = false;
 
 /* ------------------------------------------------------------------ *
  * Pairing
@@ -70,18 +96,40 @@ async function startPairing(providerId) {
 }
 
 /**
+ * At most one polling loop per worker.
+ *
+ * Worker-local state is the right shape here, unlike the run's ownership: the loop *is* an
+ * object in this worker's memory, so a guard with exactly that lifetime describes it
+ * truthfully. If the worker is evicted the loop dies and the flag dies with it, and the
+ * service alarm starts a fresh one — which is the intended recovery, not a leak.
+ *
+ * Without it the loop had three starters (pairing, startup, and every alarm tick) and no
+ * arbiter, so a code left unapproved accumulated one concurrent loop per minute, each
+ * polling every two seconds.
+ */
+let polling = null;
+
+function pollPairing() {
+  if (polling) return polling;
+  polling = pollPairingLoop().finally(() => {
+    polling = null;
+  });
+  return polling;
+}
+
+/**
  * Poll until the user approves, the code expires, or pairing is cancelled.
  *
  * The successful read is one-shot on the server — the link code is cleared the moment the
  * key is handed over — so the key is persisted before anything else happens, and the
  * pairing record is only dropped afterwards.
  */
-async function pollPairing() {
+async function pollPairingLoop() {
   for (;;) {
     const pairing = await read(KEYS.pairing);
-    if (!pairing) return;
+    if (!pairing || pairing.expired) return;
     if (Date.now() > pairing.expiresAt) {
-      await write(KEYS.pairing, { ...pairing, expired: true });
+      await markPairingExpired(pairing.linkCode);
       return;
     }
 
@@ -103,10 +151,15 @@ async function pollPairing() {
         return;
       }
     } catch (error) {
-      // A 404 here means the code was consumed or reaped; anything else is transient.
+      // A 404 here means the code was consumed or reaped; anything else is transient. It is
+      // marked against the code this loop was polling, not against whatever is in storage
+      // now — by the time a 404 comes back the user may already be looking at a new code.
       if (error instanceof ProviderError && error.status === 404) {
-        await write(KEYS.pairing, { ...pairing, expired: true });
-        return;
+        // Stop only if that really was the code on screen. `markPairingExpired` says so by
+        // returning what it wrote: a 404 for a code "Start over" has already replaced is
+        // just the previous round retiring, and the loop must carry on to the new one —
+        // there is only one loop, so returning here would leave the fresh code unpolled.
+        if (await markPairingExpired(pairing.linkCode)) return;
       }
     }
 
@@ -123,11 +176,16 @@ async function pollPairing() {
  * user reviews the list, discards rows, and picks a discipline first.
  */
 async function discover({ mode, from, to }) {
-  // `busy` is this worker's memory; the persisted phase survives an eviction. Checking only
-  // the former would let a new search wipe a batch that the resume alarm is about to pick
-  // back up, leaving a run writing into items that no longer exist.
-  const activePhase = (await read(KEYS.run))?.phase;
-  if (busy || activePhase === RUN_PHASE.uploading) {
+  // Refuse while a run is genuinely in flight: a new search wipes the batch the run is
+  // writing into, leaving it patching items that no longer exist. A phase left at
+  // `uploading` by a worker that no longer exists must not block searching forever, though,
+  // so the lease decides — and starting a new search is a deliberate abandonment of the old
+  // window, which the removal below carries out.
+  const active = await read(KEYS.run);
+  if (
+    active?.phase === RUN_PHASE.uploading &&
+    leaseState(active.lease, { token: null, now: Date.now() }) === "held"
+  ) {
     throw new Error("A sync is still running — stop it before starting a new search");
   }
   const connection = await requireConnection();
@@ -142,11 +200,14 @@ async function discover({ mode, from, to }) {
   // `syncedThrough` deliberately survives — it is backfill progress, not search state.
   await remove([KEYS.batch, KEYS.run, KEYS.runCreatedWorkoutIds]);
 
-  await patchRun({ phase: RUN_PHASE.discovering, error: null });
+  // `beginRun`, not `patchRun`: the record was just deleted a line above, and patching no
+  // longer creates. This is the one place a run is brought into being from nothing.
+  await beginRun({ phase: RUN_PHASE.discovering, error: null });
+  searching = true;
   try {
     const timezone = await refreshTimezone(provider, connection);
     const tabId = await ensureTab();
-    const { dives, scanned, reachedPageLimit } = await listDives({ tabId, from, to });
+    const { dives, scanned, reachedPageLimit, undated } = await listDives({ tabId, from, to });
 
     // Every dive the window holds is kept. The one way this list can still be incomplete is
     // the activity walk running out of pages, which is recorded and shown — a truncated list
@@ -174,7 +235,15 @@ async function discover({ mode, from, to }) {
       };
     }
 
-    await write(KEYS.batch, {
+    // Cancelling (or disconnecting, or starting another search) during the walk removes the
+    // run record. Writing the results anyway would put back a batch the user discarded —
+    // and worse, an empty one would move the backfill marker over a window they cancelled.
+    // Nothing here is worth keeping if nobody is waiting for it.
+    if ((await read(KEYS.run))?.phase !== RUN_PHASE.discovering) {
+      return { found: dives.length, reachedPageLimit, cancelled: true };
+    }
+
+    const batch = {
       id: `${Date.now()}`,
       createdAt: Date.now(),
       mode,
@@ -187,19 +256,35 @@ async function discover({ mode, from, to }) {
         found: dives.length,
         scanned,
         reachedPageLimit,
+        undated: undated ?? 0,
       },
-    });
+    };
+    await write(KEYS.batch, batch);
+    // A window with no dives in it is covered by definition — there was nothing to upload
+    // and nothing to decide. Only `startUpload` could move the marker before, and it cannot
+    // run with an empty batch, so a quiet stretch of history blocked the backfill at it
+    // permanently. Going to `done` rather than `reviewing` also gives the user a screen that
+    // says so, instead of an empty list under a disabled button.
+    const empty = order.length === 0 && !reachedPageLimit;
+    if (empty) await advanceSyncedThrough(batch);
+
     await patchRun({
-      phase: RUN_PHASE.reviewing,
+      phase: empty ? RUN_PHASE.done : RUN_PHASE.reviewing,
       total: order.length,
       index: 0,
+      finishedAt: empty ? Date.now() : null,
+      windowComplete: empty,
+      stopped: false,
       error: null,
     });
     return { found: dives.length, reachedPageLimit };
   } catch (raw) {
-    const error = await asUserFacing(raw);
-    await patchRun({ phase: RUN_PHASE.idle, error: String(error?.message ?? error) });
-    throw error;
+    // Patch first, translate second: `asUserFacing` deletes the run along with the rest of
+    // the account on a revoked key, and patching after that wrote the deleted record back.
+    await patchRun({ phase: RUN_PHASE.idle, error: String(raw?.message ?? raw) });
+    throw await asUserFacing(raw);
+  } finally {
+    searching = false;
   }
 }
 
@@ -207,9 +292,16 @@ async function discover({ mode, from, to }) {
  * Upload run
  * ------------------------------------------------------------------ */
 
-/** Start uploading the kept rows. `resume` keeps the ids this run already created. */
+/**
+ * Start uploading the kept rows. `resume` keeps the ids this run already created.
+ *
+ * The order matters. Everything that can cheaply refuse happens first, then the run is
+ * claimed in one atomic step, and only then the slow setup. The claim used to be a boolean
+ * set three awaits after it was tested, which is a wide enough gap for two upload messages
+ * to both get through — and the first pipeline to finish would then clear the flag for the
+ * one still running.
+ */
 async function startUpload({ resume = false } = {}) {
-  if (busy) return { alreadyRunning: true };
   const batch = await read(KEYS.batch);
   if (!batch) throw new Error("Nothing to upload — find dives first");
 
@@ -218,9 +310,29 @@ async function startUpload({ resume = false } = {}) {
   if (provider.capabilities.needsDiscipline && !batch.discipline) {
     throw new Error("Pick a discipline for this batch first");
   }
+
+  const pending = itemsInOrder(batch).filter(itemIsPending);
+  const token = crypto.randomUUID();
+  const claimed = await acquireRun(token, WORKER_ID, {
+    phase: RUN_PHASE.uploading,
+    total: pending.length,
+    index: 0,
+    startedAt: Date.now(),
+    finishedAt: null,
+    stopped: false,
+    stopRequested: false,
+    windowComplete: false,
+    error: null,
+  });
+  if (!claimed) return { alreadyRunning: true };
+
   if (!resume) await write(KEYS.runCreatedWorkoutIds, []);
 
-  busy = true;
+  // The heartbeat is not only how other workers know this one is alive: it is a storage
+  // write every fifteen seconds, which is also what stops MV3 idling the worker out from
+  // under a long run.
+  const heartbeat = setInterval(() => void renewRun(token), LEASE_RENEW_MS);
+
   try {
     const timezone = await refreshTimezone(provider, connection);
     const tabId = await ensureTab();
@@ -229,43 +341,25 @@ async function startUpload({ resume = false } = {}) {
       connection,
       timezone,
       tabId,
+      runToken: token,
       discipline: batch.discipline,
       language: await currentLanguage(),
     };
 
-    const pending = itemsInOrder(batch).filter(isPending);
-    await patchRun({
-      phase: RUN_PHASE.uploading,
-      batchId: batch.id,
-      total: pending.length,
-      index: 0,
-      startedAt: Date.now(),
-      finishedAt: null,
-      error: null,
-    });
-
     const { stopped, handled } = await runPipeline(context, pending);
 
-    // Advance the backfill only when the window was actually covered end to end. A window
-    // that was stopped, hit the activity page limit, or left rows failed or unresolved, must
-    // not move the marker past history nobody has looked at.
-    const settled = itemsInOrder(await read(KEYS.batch));
-    const complete =
-      !stopped &&
-      !batch.coverage?.reachedPageLimit &&
-      settled.every(
-        (item) => item.state === ITEM_STATE.done || item.state === ITEM_STATE.skipped,
-      );
-    // An open-ended sync has no end date, so what it actually covered is "everything up to
-    // the moment we asked Garmin". Using that instant keeps "since the last sync" moving
-    // forward; using now instead would claim the minutes the run itself took.
-    const coveredTo = batch.to ?? new Date(batch.createdAt).toISOString();
-    if (complete && coveredTo) await write(KEYS.syncedThrough, coveredTo);
+    // Advance the backfill only when the window was covered end to end — where "covered"
+    // means every row was disposed of, including the ones the user unticked. See
+    // run-progress.js for what the marker is actually claiming.
+    const complete = windowIsComplete(itemsInOrder(await read(KEYS.batch)), {
+      stopped,
+      reachedPageLimit: batch.coverage?.reachedPageLimit,
+    });
+    if (complete) await advanceSyncedThrough(batch);
 
     await patchRun({
       phase: RUN_PHASE.done,
       index: handled,
-      currentActivityId: null,
       finishedAt: Date.now(),
       windowComplete: complete,
       stopped,
@@ -273,18 +367,19 @@ async function startUpload({ resume = false } = {}) {
     });
     return { uploaded: handled, stopped };
   } catch (raw) {
-    const error = await asUserFacing(raw);
+    // Patch first, translate second. `asUserFacing` deletes the whole account on a revoked
+    // key — including this run — and patching afterwards wrote the deleted record back.
     await patchRun({
       phase: RUN_PHASE.done,
-      currentActivityId: null,
       finishedAt: Date.now(),
       windowComplete: false,
       stopRequested: false,
-      error: String(error?.message ?? error),
+      error: String(raw?.message ?? raw),
     });
-    throw error;
+    throw await asUserFacing(raw);
   } finally {
-    busy = false;
+    clearInterval(heartbeat);
+    await releaseRun(token);
   }
 }
 
@@ -311,32 +406,41 @@ async function runPipeline(context, pending) {
   let fatal = null;
   let downloads = Promise.resolve();
 
-  /** Serialises Garmin downloads and spaces them, whoever asks. */
+  /**
+   * Serialises Garmin downloads and spaces them, whoever asks.
+   *
+   * Two promises, deliberately: the caller gets the FIT the moment it lands, while the
+   * *lock* moves on only after the throttle. Returning one promise that resolved after the
+   * sleep made every worker wait out the pause holding a file it could already have been
+   * uploading — with five of them the whole pipeline degenerated to one dive per
+   * download-plus-throttle, which is the serial behaviour the concurrency exists to escape.
+   *
+   * A failed download still pays the throttle. A Garmin that is refusing should be backed
+   * off from, not hammered at the rate its own errors come back.
+   */
   const download = (item) => {
-    const turn = downloads.then(async () => {
-      const fit = await downloadFit(context, item);
-      await sleep(config.sync.throttleMs);
-      return fit;
-    });
-    downloads = turn.then(
-      () => undefined,
-      () => undefined,
+    // An item with an upload id already needs no bytes, so it must not queue behind the
+    // downloads or pay the pause — a resumed run of a hundred imported dives would
+    // otherwise spend eighty seconds waiting for files it is not going to fetch.
+    if (!needsDownload(item)) return Promise.resolve(null);
+
+    const fit = downloads.then(() => downloadFit(context, item));
+    downloads = fit.then(
+      () => sleep(config.sync.throttleMs),
+      () => sleep(config.sync.throttleMs),
     );
-    return turn;
+    return fit;
   };
 
   async function worker() {
     for (;;) {
       if (fatal) return;
 
-      // Checked from storage rather than a variable in this worker: the popup sets the
-      // flag, and MV3 may have evicted and restarted the worker since the run began.
-      //
-      // The connection is re-read too. Disconnecting clears the run record along with
-      // everything else, so the stop flag alone would read as false on the next pass and
-      // the loop would keep going against the key the user just revoked — held in
-      // `context` for the life of the run.
-      if ((await stopRequested()) || !(await read(KEYS.connection))) {
+      // Everything that can call this run off is asked at once, from storage rather than
+      // from this worker's memory: the popup sets the stop flag, MV3 may have evicted and
+      // restarted the worker since the run began, and disconnecting removes both the run
+      // record and the key that `context` is still holding.
+      if (!(await runShouldContinue(context.runToken))) {
         stopped = true;
         return;
       }
@@ -379,9 +483,22 @@ async function runPipeline(context, pending) {
   return { stopped, handled };
 }
 
-/** Whether the user has asked the current run to stop. */
-async function stopRequested() {
-  return Boolean((await read(KEYS.run))?.stopRequested);
+/**
+ * Whether this run still has any business doing the next dive.
+ *
+ * Three ways it does not, all read together because they all mean the same thing to a
+ * worker: the user asked it to stop, the run record is gone (disconnect, reset), or this
+ * attempt no longer holds the lease — it stalled past the TTL and something else took over.
+ *
+ * A dispossessed worker stands down within one dive. The dive it is on may still finish and
+ * write its result, which is safe: those writes are per-item facts (an upload id, a workout
+ * uuid) that are true regardless of who recorded them, and `processItem` reads them before
+ * doing anything that could duplicate.
+ */
+async function runShouldContinue(token) {
+  const [run, connection] = await Promise.all([read(KEYS.run), read(KEYS.connection)]);
+  if (!run || run.stopRequested || !connection) return false;
+  return leaseState(run.lease, { token, now: Date.now() }) === "mine";
 }
 
 /**
@@ -390,27 +507,112 @@ async function stopRequested() {
  * The current dive is allowed to finish rather than being torn out mid-flight: its FIT may
  * already be uploaded, and abandoning it between import and association would leave an
  * upload the server holds but nothing references.
+ *
+ * This used to ask a worker-local boolean whether anything was running, and on "no" — which
+ * is what an evicted worker always answers — it *cleared* `stopRequested`. That is the one
+ * flag the resume path checks before bringing a run back, so pressing Stop after an eviction
+ * did not merely fail: it guaranteed the run would start again on the next alarm.
  */
 async function stopSync() {
-  if (!busy) {
-    await patchRun({ stopRequested: false });
-    return { running: false };
+  const run = await read(KEYS.run);
+  // Nothing to stop. Say so and write nothing — a write here is what caused the bug above.
+  if (!run || run.phase !== RUN_PHASE.uploading) return { running: false };
+
+  const state = leaseState(run.lease, { token: null, now: Date.now() });
+  if (state === "held") {
+    // Someone is working. The flag is the instruction; the pipeline checks it each dive.
+    await patchRun({ stopRequested: true });
+    return { running: true };
   }
-  await patchRun({ stopRequested: true });
-  return { running: true };
+
+  // The run is recorded as uploading but its holder is gone, so nobody will ever read the
+  // flag. Finish it here instead, or the popup waits forever on a worker that is not coming
+  // back — and the alarm would otherwise resume a run the user has just stopped.
+  await patchRun({
+    phase: RUN_PHASE.done,
+    stopped: true,
+    stopRequested: false,
+    finishedAt: Date.now(),
+    lease: null,
+  });
+  return { running: false };
 }
 
-/** A row still worth working on: kept by the user and not already finished. */
-function isPending(item) {
-  if (!item.selected) return false;
-  return (
-    item.state === ITEM_STATE.discovered ||
-    item.state === ITEM_STATE.fetching ||
-    item.state === ITEM_STATE.importing ||
-    item.state === ITEM_STATE.imported ||
-    item.state === ITEM_STATE.associating
+/**
+ * Put the failed rows back in the queue and run again.
+ *
+ * A failure used to be terminal: `itemIsPending` excludes `failed`, and the finished screen
+ * only offered rows still in `discovered`. So one dropped connection on one activity failed
+ * that dive for good — and because a failed row also blocks the window from completing, it
+ * pinned the backfill marker behind it permanently.
+ *
+ * An explicit action rather than simply treating `failed` as pending: that would retry on
+ * every resume tick, and an activity Garmin genuinely will not hand over would be attempted
+ * forever. Retrying is the user saying they think the cause has passed.
+ *
+ * The upload id survives the reset. A dive that failed *after* its FIT was accepted does not
+ * need the bytes again — `processItem` sees the id and goes straight to matching.
+ */
+async function retryFailed() {
+  const batch = await read(KEYS.batch);
+  const failed = itemsInOrder(batch).filter(
+    (item) => item.selected && item.state === ITEM_STATE.failed,
   );
+  if (failed.length === 0) return { retried: 0 };
+
+  for (const item of failed) {
+    // Back to `discovered` rather than a new state: it already means "queued", every
+    // predicate already accepts it, and the popup already knows how to label it.
+    await updateItem(item.activityId, { state: ITEM_STATE.discovered, error: null });
+  }
+
+  // `resume` is load-bearing. Without it the ids of workouts this run created are wiped, and
+  // a retried dive's day-mates stop being hidden — so it would attach to the workout an
+  // earlier dive of the same day created instead of getting its own.
+  return startUpload({ resume: true });
 }
+
+/**
+ * Move the backfill marker to the end of a window that was covered in full.
+ *
+ * Shared by the two places a window can complete: a run finishing every row, and a search
+ * that found nothing at all — an empty window is covered by definition, and having no way
+ * to say so made it impossible to backfill across a quiet stretch of history.
+ */
+async function advanceSyncedThrough(batch) {
+  const next = nextSyncedThrough(await read(KEYS.syncedThrough), batch);
+  if (next) await write(KEYS.syncedThrough, next);
+  return next;
+}
+
+/**
+ * Ask the run to stop, then wait for whoever is running it to actually let go.
+ *
+ * Separate from `stopSync` because the two want opposite things. The Stop button wants to
+ * return at once and let the popup show "stopping"; tearing the account down wants to know
+ * the run is *finished*, because until it is, the pipeline is still holding the key in its
+ * `context` and still writing results into a batch that is about to be deleted.
+ *
+ * Waiting is done by polling storage rather than awaiting a promise, for the reason
+ * everything else here reads from storage: the run may be owned by a worker generation this
+ * one never met, where no such promise exists.
+ *
+ * Best effort, deliberately. On timeout it proceeds anyway — the user asked to disconnect
+ * and must not be refused because a download is wedged. What covers the gap is
+ * `runShouldContinue`, which the pipeline consults before every dive and which sees the
+ * cleared connection.
+ */
+async function drainRun({ timeoutMs = 15_000, pollMs = 250 } = {}) {
+  await stopSync();
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const run = await read(KEYS.run);
+    if (!run || leaseState(run.lease, { token: null, now: Date.now() }) !== "held") return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(pollMs);
+  }
+}
+
 
 /**
  * One activity, end to end: FIT → import → find the day's workouts → create-and-attach or
@@ -426,6 +628,18 @@ function isPending(item) {
  * against Garmin, while the uploads they feed run concurrently. An item that already has
  * an upload id — a resumed run — needs no download at all.
  */
+/**
+ * Whether this item still needs bytes from Garmin.
+ *
+ * Mirrored by `downloadFit`'s own guard below. The duplication is deliberate and the two
+ * are not the same decision: this one is about pacing — whether to take the download lock
+ * and pay the throttle at all — and it has to be answerable without doing any work. The
+ * other is about correctness, and belongs next to the fetch it guards.
+ */
+function needsDownload(item) {
+  return !item.uploadId;
+}
+
 async function downloadFit(context, item) {
   if (item.uploadId) return null;
 
@@ -512,6 +726,19 @@ async function processItem(context, item, fit) {
       }
     }
 
+    // A workout already exists for this dive, so the only step still outstanding is the
+    // link. Without this, a run resuming an item that died between creating its workout and
+    // associating it would look for the day's candidates, find none — `candidatesForDay`
+    // filters out everything this run created, including this dive's own workout — and
+    // create a second one, orphaning the first. Nothing may ever create a workout for a
+    // dive that has one.
+    if (current.workoutUuid) {
+      await attach(context, { ...current, uploadId }, current.workoutUuid, dominantOf(
+        (current.candidates ?? []).find((w) => w.uuid === current.workoutUuid),
+      ));
+      return;
+    }
+
     const instant =
       parseGarminUtc(current.startedAtGMT) ?? parseFitInstant(imported?.startedAt ?? null);
     if (!instant) {
@@ -522,7 +749,12 @@ async function processItem(context, item, fit) {
     }
 
     const localDate = localDateOf(instant, context.timezone);
-    const candidates = await candidatesForDay(context, localDate);
+    // `keepUuid` is always null here — the branch above returns whenever this dive has a
+    // workout. It is passed anyway so `candidatesForDay` states the rule at both of its
+    // call sites rather than depending on this one having checked first.
+    const candidates = await candidatesForDay(context, localDate, {
+      keepUuid: current.workoutUuid ?? null,
+    });
     await apply({ localDate, candidates });
 
     if (candidates.length > 0) {
@@ -550,8 +782,13 @@ async function processItem(context, item, fit) {
  * The endpoint filters on UTC days, so its answer is a safe superset that gets re-filtered
  * locally. Workouts this run created are dropped: with one workout per activity, the
  * second dive of an empty day must not see the first dive's workout and land in review.
+ *
+ * `keepUuid` is the exception that exclusion was never meant to cover — a dive's *own*
+ * workout. Hiding it from the dive that created it is what turned a stalled association
+ * into a duplicate workout, and on the review screen it left a row whose only offered
+ * action was "New workout" when the right one was to link the workout already there.
  */
-async function candidatesForDay(context, localDate) {
+async function candidatesForDay(context, localDate, { keepUuid = null } = {}) {
   const window = localDayWindow(localDate, context.timezone);
   const listed = await context.provider.api.listCandidateWorkouts(
     context.connection,
@@ -559,8 +796,10 @@ async function candidatesForDay(context, localDate) {
     isoZ(windowQueryEnd(window)),
   );
   const createdHere = await read(KEYS.runCreatedWorkoutIds, []);
-  return candidateWorkouts(listed, localDate, context.timezone).filter(
-    (workout) => !createdHere.includes(workout.uuid),
+  return visibleCandidates(
+    candidateWorkouts(listed, localDate, context.timezone),
+    createdHere,
+    keepUuid,
   );
 }
 
@@ -603,8 +842,32 @@ async function createAndAttach(context, item) {
     }));
   }
 
+  // Written to the item before anything else, and before `rememberCreatedWorkout`, because
+  // the two protect different things: that list stops *other* dives treating this workout
+  // as pre-existing, while this field is the only thing stopping *this* dive from creating
+  // a second one. Losing it is the failure that duplicates.
+  //
+  // A window one storage write wide remains, between the POST returning and this landing.
+  // Closing it needs an idempotency key the API does not offer; what it costs is a single
+  // empty workout the user can delete — the same outcome `isAmbiguousCreateFailure` already
+  // accepts for a create that may or may not have happened.
+  await updateItem(item.activityId, { workoutUuid });
   await rememberCreatedWorkout(workoutUuid);
   await attach(context, item, workoutUuid, null);
+}
+
+/**
+ * A candidate workout's own discipline, but only when it is one a dive can inherit.
+ *
+ * `associationDiscipline` reads *any* non-null dominant as "the workout already knows what
+ * it is, send nothing and let the server inherit" — so a workout whose dominant is a pool
+ * or static discipline would silently drop the depth discipline the user picked for the
+ * batch. `depthDisciplineOf` is what the web app normalises with at the same point, and it
+ * is why this must happen here rather than in `candidateWorkouts`, which is the ported copy
+ * that has to stay identical to the planner's.
+ */
+function dominantOf(candidate) {
+  return depthDisciplineOf(candidate?.dominant_discipline ?? null);
 }
 
 /**
@@ -620,7 +883,11 @@ async function attach(context, item, workoutUuid, dominantDiscipline) {
     }));
   }
 
-  await updateItem(item.activityId, { state: ITEM_STATE.associating, workoutUuid });
+  // `workoutUuid` is not written here. It is a record that a workout exists for this dive,
+  // and until the association comes back the only thing known is which workout was *tried*.
+  // `createAndAttach` has already recorded the one it created, which is the case where the
+  // claim is true.
+  await updateItem(item.activityId, { state: ITEM_STATE.associating });
   try {
     await context.provider.api.associate(
       context.connection,
@@ -636,13 +903,19 @@ async function attach(context, item, workoutUuid, dominantDiscipline) {
   } catch (error) {
     const status = error instanceof ProviderError ? error.status : null;
     if (status === 409) {
-      // Already linked — to this workout or another. Either way it is not ours to move.
+      // Already linked — and not necessarily to the workout just tried. An upload belongs to
+      // one workout for good, so this is a statement about the server's record rather than
+      // ours: take the uuid if the error carries one, otherwise keep whatever was already
+      // known and record no guess.
       return void (await updateItem(item.activityId, {
         state: ITEM_STATE.done,
         duplicate: true,
+        workoutUuid: error.details?.workoutId ?? item.workoutUuid ?? null,
         error: null,
       }));
     }
+    // The uuid is left as it was: if a workout was created for this dive, the review row
+    // needs it to offer re-linking instead of creating another.
     await updateItem(item.activityId, {
       state: ITEM_STATE.needsReview,
       error: String(error?.message ?? error),
@@ -680,9 +953,17 @@ async function resolveReview({ activityId, action, workoutUuid, discipline }) {
 
   if (action === "attach") {
     const target = (item.candidates ?? []).find((w) => w.uuid === workoutUuid);
-    return attach(context, item, workoutUuid, target?.dominant_discipline ?? null);
+    return attach(context, item, workoutUuid, dominantOf(target));
   }
   if (action === "create") {
+    // A dive that already has a workout gets that workout linked, whatever the button said.
+    // This is reachable from a stale popup, and the worker has to be safe against any
+    // message it is sent — not only the ones the current UI can produce.
+    if (item.workoutUuid) {
+      return attach(context, item, item.workoutUuid, dominantOf(
+        (item.candidates ?? []).find((w) => w.uuid === item.workoutUuid),
+      ));
+    }
     const instant = parseGarminUtc(item.startedAtGMT) ?? new Date();
     const localDate = item.localDate ?? localDateOf(instant, context.timezone);
     return createAndAttach(context, { ...item, instant, localDate });
@@ -828,9 +1109,30 @@ async function refreshTimezone(provider, connection) {
 
 /** Pick the run back up after the worker was evicted mid-upload. */
 async function resumeIfInterrupted() {
-  if (busy) return;
   const run = await read(KEYS.run);
+
+  // A search cannot be resumed — it holds nothing durable, and re-running it would silently
+  // re-walk the whole activity list. But it must not be left either: the popup renders a
+  // phase of `discovering` as a spinner, and a worker evicted mid-search never comes back to
+  // move it on, so the user was left watching it forever.
+  //
+  // `searching` is worker-local on purpose, and is not the mistake `busy` was. A run
+  // outlives its worker, so asking this worker's memory about it gave the wrong answer. A
+  // search does not: it holds nothing durable and dies with the worker that started it. So
+  // a `discovering` phase with no search in this worker's memory is abandoned by definition.
+  if (run?.phase === RUN_PHASE.discovering && !searching) {
+    await patchRun({
+      phase: RUN_PHASE.idle,
+      error: "The search stopped before it finished. Try again.",
+    });
+    return;
+  }
+
   if (run?.phase !== RUN_PHASE.uploading) return;
+  // Passing no token means a live lease reads as "held" whether or not this worker owns it,
+  // which is what should stop a resume: either someone else is working, or we are, and
+  // neither wants a second pipeline over the same batch.
+  if (leaseState(run.lease, { token: null, now: Date.now() }) === "held") return;
   // A run the user stopped must not come back to life on the next alarm.
   if (run.stopRequested) {
     await patchRun({ phase: RUN_PHASE.done, stopped: true, stopRequested: false });
@@ -839,8 +1141,12 @@ async function resumeIfInterrupted() {
   try {
     await startUpload({ resume: true });
   } catch {
-    // A resume that cannot start (no tab, no connection) leaves the run where it was; the
-    // popup shows it and the user can retry.
+    // Swallowed because there is nobody to tell: an alarm has no caller. `startUpload` has
+    // already written the failure onto the run and moved it to `done`, so the popup shows
+    // the reason and the rows it never reached are still pending — "Upload remaining" picks
+    // them back up. It deliberately does not stay `uploading` and keep retrying: a resume
+    // that fails because the Garmin tab is closed would then wake the worker every minute
+    // for as long as it stayed closed.
   }
 }
 
@@ -848,16 +1154,64 @@ async function resumeIfInterrupted() {
  * Lifecycle + message bridge
  * ------------------------------------------------------------------ */
 
+const SERVICE_ALARM = "service";
+
+/**
+ * Keep the service alarm alive exactly as long as there is something for it to service.
+ *
+ * The alarm's job is not to keep the worker awake — a run does that itself by writing
+ * storage as it goes. Its job is to *notice*: to wake a worker that no longer exists and
+ * have it pick up a run or a pairing that was left mid-flight. So it should exist when one
+ * of those is outstanding and not otherwise. Left unconditional it woke the worker every
+ * minute for the life of the browser, for a user who may never have connected anything.
+ *
+ * Derived from storage rather than toggled at each call site, for the same reason the popup
+ * is: there are several ways a run or a pairing can start and end, and any one of them
+ * forgetting to toggle leaves the alarm wrong in one direction or the other.
+ */
+async function reconcileAlarm() {
+  const [pairing, run] = await Promise.all([read(KEYS.pairing), read(KEYS.run)]);
+  // `discovering` counts: a search that its worker was evicted out of leaves the phase set
+  // with nothing to move it on, and the alarm is what notices and clears it.
+  const needed =
+    Boolean(pairing && !pairing.expired) ||
+    run?.phase === RUN_PHASE.uploading ||
+    run?.phase === RUN_PHASE.discovering;
+  const existing = await chrome.alarms.get(SERVICE_ALARM);
+
+  // Creating an alarm that already exists resets its schedule, so an extension that
+  // reconciled on every storage write would push the next tick out indefinitely and the
+  // alarm would never fire during the very run it exists to rescue.
+  if (needed && !existing) await chrome.alarms.create(SERVICE_ALARM, { periodInMinutes: 1 });
+  if (!needed && existing) await chrome.alarms.clear(SERVICE_ALARM);
+}
+
 chrome.runtime.onStartup.addListener(() => {
   void resumeIfInterrupted();
   void pollPairing();
+  // onChanged does not fire for state that was already there across a restart.
+  void reconcileAlarm();
 });
 chrome.runtime.onInstalled.addListener(() => {
-  void chrome.alarms.create("keepalive", { periodInMinutes: 1 });
+  void reconcileAlarm();
 });
-chrome.alarms.onAlarm.addListener(() => {
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== SERVICE_ALARM) return;
   void resumeIfInterrupted();
   void pollPairing();
+  void reconcileAlarm();
+});
+
+// A run writes storage several times per dive, so the reconcile is gated on the two keys
+// that decide the answer — and further on their presence and phase, not their contents.
+let lastAlarmSignal = null;
+onChange(async (changes) => {
+  if (!changes[KEYS.pairing] && !changes[KEYS.run]) return;
+  const [pairing, run] = await Promise.all([read(KEYS.pairing), read(KEYS.run)]);
+  const signal = `${Boolean(pairing && !pairing.expired)}:${run?.phase ?? "none"}`;
+  if (signal === lastAlarmSignal) return;
+  lastAlarmSignal = signal;
+  await reconcileAlarm();
 });
 
 const handlers = {
@@ -883,9 +1237,10 @@ const handlers = {
   START_PAIRING: (message) => startPairing(message.providerId),
   CANCEL_PAIRING: () => remove(KEYS.pairing),
   DISCONNECT: async () => {
-    // Stop first: a run mid-flight would otherwise keep using the key we are about to
-    // drop, and write its results into a batch that no longer belongs to anyone.
-    await stopSync();
+    // Drain, not just stop: a run mid-flight holds the key in its context and keeps writing
+    // into a batch that is about to be deleted. `stopSync` only asks — it returns before
+    // anyone has acted on it, which is right for the Stop button and wrong here.
+    await drainRun();
     await clearAccountState();
     return { signedIn: false };
   },
@@ -900,16 +1255,14 @@ const handlers = {
   },
   SET_SELECTION: async (message) =>
     updateItem(message.activityId, { selected: message.selected }),
-  SET_DISCIPLINE: async (message) => {
-    const batch = await read(KEYS.batch);
-    if (!batch) return null;
-    batch.discipline = message.discipline;
-    await write(KEYS.batch, batch);
-    return batch.discipline;
-  },
+  SET_DISCIPLINE: (message) => setBatchDiscipline(message.discipline),
   START_UPLOAD: () => startUpload(),
+  RETRY_FAILED: () => retryFailed(),
   RESOLVE_REVIEW: (message) => resolveReview(message),
   RESET: async () => {
+    // Same reason as DISCONNECT: discarding the batch out from under a live run leaves it
+    // downloading, importing and creating workouts against rows that no longer exist.
+    await drainRun();
     await remove([KEYS.batch, KEYS.run, KEYS.runCreatedWorkoutIds]);
     return true;
   },

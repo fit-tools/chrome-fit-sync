@@ -34,7 +34,7 @@ async function isAlive(tabId) {
  * two cases report differently.
  */
 export async function ensureTab() {
-  const open = await chrome.tabs.query({ url: `${config.garmin.origin}/*` });
+  const open = await openGarminTabs();
 
   for (const tab of open) {
     if (await isAlive(tab.id)) return tab.id;
@@ -50,13 +50,46 @@ export async function ensureTab() {
 
   // No Garmin tab at all — open one and wait for it to come up.
   const tab = await chrome.tabs.create({ url: config.garmin.activitiesUrl, active: false });
-  for (let attempt = 0; attempt < 40; attempt++) {
-    if (await isAlive(tab.id)) return tab.id;
-    await sleep(500);
+  try {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (await isAlive(tab.id)) return tab.id;
+      await sleep(500);
+    }
+  } catch (error) {
+    await closeQuietly(tab.id);
+    throw error;
   }
+  // Left open, the tab accumulates: this is reached whenever the user is signed out, and
+  // every retry would add another one behind whatever they are actually doing.
+  await closeQuietly(tab.id);
   throw new Error(
     "Opened connect.garmin.com but it never responded. Check that you are signed in.",
   );
+}
+
+/**
+ * Garmin Connect tabs the extension can talk to.
+ *
+ * Filtering by url needs either the `tabs` permission or a host permission covering those
+ * URLs, and the manifest declares the host permission — which is the narrower of the two,
+ * and avoids the "read your browsing history" warning that `tabs` puts on the install
+ * dialog. If a browser ever disagrees, an empty list is the safe answer: the caller opens
+ * its own tab, which costs the user a duplicate tab rather than a broken sync.
+ */
+async function openGarminTabs() {
+  try {
+    return await chrome.tabs.query({ url: `${config.garmin.origin}/*` });
+  } catch {
+    return [];
+  }
+}
+
+async function closeQuietly(tabId) {
+  try {
+    await chrome.tabs.remove(tabId);
+  } catch {
+    // Already gone, or the user closed it. Nothing to do either way.
+  }
 }
 
 /** sendMessage + unwrap the content script's {ok, data, error} envelope. */
@@ -85,9 +118,11 @@ export function parseGarminUtc(value) {
  *
  * @param {{ tabId: number, from?: string, to?: string }} options ISO instants; the window
  *   is half-open, `[from, to)`.
- * @returns {Promise<{ dives: object[], scanned: number, reachedPageLimit: boolean }>}
- *   `reachedPageLimit` means the walk ran out of pages before reaching `from`, so the
- *   result is a partial view of the window and the caller must say so.
+ * @returns {Promise<{ dives: object[], scanned: number, reachedPageLimit: boolean,
+ *   undated: number }>} Both of the last two mean the list is not the whole window, and the
+ *   caller must say so: `reachedPageLimit` that the walk ran out of pages before reaching
+ *   `from`, and `undated` that Garmin listed dives with no start time, which cannot be
+ *   placed in a window at all.
  */
 export async function listDives({ tabId, from, to }) {
   const result = await ask(tabId, {

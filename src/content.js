@@ -88,6 +88,20 @@ function parseGarminUtc(value) {
   return Number.isNaN(ms) ? null : ms;
 }
 
+/**
+ * Where one activity falls relative to the window: "take", "skip", or "stop" walking.
+ *
+ * Mirrored from lib/activity-window.js, which is the canonical copy and the tested one — a
+ * content script runs in an isolated world and cannot import ES modules. Keep the two in
+ * step; the reasoning behind each branch is written out over there.
+ */
+function placeActivity(startedMs, { fromMs = null, toMs = null } = {}) {
+  if (startedMs === null || startedMs === undefined || Number.isNaN(startedMs)) return "skip";
+  if (fromMs !== null && startedMs < fromMs) return "stop";
+  if (toMs !== null && startedMs >= toMs) return "skip";
+  return "take";
+}
+
 function isDiveActivity(activity) {
   const typeKey = activity?.activityType?.typeKey ?? "";
   const parentKey = activity?.activityType?.parentTypeId ?? "";
@@ -111,6 +125,10 @@ async function listDiveActivities({ from, to, pageSize, maxPages }) {
   const toMs = to ? Date.parse(to) : null;
   const dives = [];
   let scanned = 0;
+  // Dive activities Garmin listed with no start time. They cannot be placed in any window,
+  // so they are left out — and counted, because a list that quietly drops rows is the thing
+  // this whole walk is careful not to produce.
+  let undated = 0;
   // True when the walk stopped because it ran out of pages rather than out of activities.
   // The caller has to tell the user, or a partial list reads as a complete one.
   let reachedPageLimit = false;
@@ -139,13 +157,16 @@ async function listDiveActivities({ from, to, pageSize, maxPages }) {
       const startedAtGMT = activity.startTimeGMT ?? null;
       const startedMs = parseGarminUtc(startedAtGMT);
 
-      // Older than the window: everything after this is older still, so stop walking.
-      if (fromMs !== null && startedMs !== null && startedMs < fromMs) {
+      const placement = placeActivity(startedMs, { fromMs, toMs });
+      if (placement === "stop") {
         reachedCutoff = true;
         break;
       }
-      // Newer than the window: keep walking back towards it.
-      if (toMs !== null && startedMs !== null && startedMs >= toMs) continue;
+      if (placement === "skip") {
+        // Only dives are counted, so the number the popup shows means something to the user.
+        if (startedMs === null && isDiveActivity(activity)) undated += 1;
+        continue;
+      }
 
       if (!isDiveActivity(activity)) continue;
       dives.push({
@@ -165,7 +186,7 @@ async function listDiveActivities({ from, to, pageSize, maxPages }) {
     if (page === maxPages - 1) reachedPageLimit = true;
   }
 
-  return { dives, scanned, reachedPageLimit };
+  return { dives, scanned, reachedPageLimit, undated };
 }
 
 /* ------------------------------------------------------------------ *

@@ -7,16 +7,25 @@
  * everything a resumed run needs is written here first.
  *
  * Shapes:
- *   connection           { providerId, apiKey, expiresAt, deviceName, connectedAt }
- *   pairing              { providerId, linkCode, expiresAt, redirectUrl, deviceName }
+ *   connection           { providerId, apiKey, expiresAt, deviceName, connectedAt,
+ *                          environment }  — environment is which API issued the key
+ *   pairing              { providerId, linkCode, expiresAt, redirectUrl, deviceName,
+ *                          expired }
  *   profile              { timezone, fetchedAt }
- *   batch                { id, createdAt, since, discipline, order: [activityId], items }
+ *   batch                { id, createdAt, mode, from, to, discipline, coverage,
+ *                          order: [activityId], items }
  *   batch.items[id]      { activityId, name, typeKey, startedAtGMT, startedAtLocal,
  *                          localDate, selected, state, uploadId, workoutUuid, diveCount,
- *                          deepestDepthM, candidates, error }
- *   run                  { batchId, phase, index, total, startedAt, finishedAt, cancelled }
+ *                          deepestDepthM, candidates, duplicate, error }
+ *   run                  { phase, total, index, startedAt, finishedAt, stopRequested,
+ *                          stopped, windowComplete, error, lease }
+ *   run.lease            { token, workerId, startedAt, heartbeatAt } — see run-lease.js
  *   runCreatedWorkoutIds [uuid]  — workouts this run created; never counted as pre-existing
+ *   syncedThrough        ISO instant — see KEYS below
+ *   language             BCP-47 tag
  */
+
+import { claimable, leaseState } from "./run-lease.js";
 
 export const KEYS = {
   connection: "connection",
@@ -94,8 +103,13 @@ export async function readAll() {
  * then makes a later dive treat that workout as pre-existing.
  *
  * A promise chain is enough: this only guards the one service worker, and everything it
- * guards is a short storage round trip. It is not a lock across the extension — the popup
- * writes nothing that a run also writes.
+ * guards is a short storage round trip. MV3 runs at most one worker, so there is nobody
+ * else to race — what has to be ordered is this worker's own overlapping mutations.
+ *
+ * The rule that keeps it true: **every read-modify-write of a stored object goes through
+ * this module.** The popup does write batch state (the discipline, the per-row selection),
+ * so "the popup writes nothing a run also writes" was never the invariant — going through
+ * here is.
  */
 let mutations = Promise.resolve();
 function serialize(mutate) {
@@ -122,18 +136,146 @@ export function updateItem(activityId, patch) {
   });
 }
 
+/**
+ * Start a run record. The one place a run may be created from nothing.
+ *
+ * Separate from `patchRun` so that creating is always deliberate — see the invariant on
+ * `patchRun` below for what upserting by accident cost.
+ */
+export function beginRun(fields) {
+  return serialize(async () => {
+    const next = { ...fields };
+    await write(KEYS.run, next);
+    return next;
+  });
+}
+
+/**
+ * Patch the run record — and do nothing at all when there is no run to patch.
+ *
+ * This used to read `?? {}` and write the result, which made every late write a resurrection.
+ * Disconnecting, resetting, or a revoked key all delete the run; anything still in flight
+ * then patched the deleted record back into existence, and the popup — which decides its
+ * whole view from `run.phase` — showed a finished run with no batch behind it on a brand-new
+ * connection.
+ *
+ * The invariant, which `updateItem` already keeps by way of its batch check: **once the run
+ * record is gone, the run's writers are no-ops.** Tearing down the run is how everything
+ * else tells a run to stop mattering.
+ */
 export function patchRun(patch) {
   return serialize(async () => {
-    const run = (await read(KEYS.run)) ?? {};
+    const run = await read(KEYS.run);
+    if (!run) return null;
     const next = { ...run, ...patch };
     await write(KEYS.run, next);
     return next;
   });
 }
 
-/** Record a workout this run created, so later activities do not treat it as pre-existing. */
+/**
+ * Claim the run, or report that someone else holds it.
+ *
+ * The single atomic point in starting a run: reading the lease, deciding, and writing both
+ * the claim and the run's opening fields happen inside one serialized mutation. Two upload
+ * messages arriving together reach here in the same worker, one after the other, and the
+ * second sees the first's lease.
+ *
+ * The token is per *attempt*, not per worker, for exactly that reason — anything keyed on
+ * the worker would read as "mine" for both and let them both through.
+ *
+ * @returns the new run record, or null when a live run already owns it.
+ */
+export function acquireRun(token, workerId, fields) {
+  return serialize(async () => {
+    const run = await read(KEYS.run);
+    if (!claimable(leaseState(run?.lease, { token, now: Date.now() }))) return null;
+    const next = {
+      ...run,
+      ...fields,
+      lease: { token, workerId, startedAt: Date.now(), heartbeatAt: Date.now() },
+    };
+    await write(KEYS.run, next);
+    return next;
+  });
+}
+
+/**
+ * Re-stamp the lease — but only while it is still ours.
+ *
+ * An attempt whose lease was broken (it stalled past the TTL and another worker took over)
+ * must not keep beating: it would hold the record of a run that has moved on, and the
+ * worker actually doing the work would look dead.
+ *
+ * @returns true while the lease is still held by this token.
+ */
+export function renewRun(token) {
+  return serialize(async () => {
+    const run = await read(KEYS.run);
+    if (run?.lease?.token !== token) return false;
+    await write(KEYS.run, { ...run, lease: { ...run.lease, heartbeatAt: Date.now() } });
+    return true;
+  });
+}
+
+/** Give up the lease, if it is still ours. The run record itself stays. */
+export function releaseRun(token) {
+  return serialize(async () => {
+    const run = await read(KEYS.run);
+    if (run?.lease?.token !== token) return false;
+    await write(KEYS.run, { ...run, lease: null });
+    return true;
+  });
+}
+
+/**
+ * Set the discipline for the whole batch.
+ *
+ * Here rather than in the message handler because it is a read-modify-write of the same
+ * stored object a run is patching item by item: done outside the chain it can put back a
+ * batch that never saw an upload id, and a lost upload id means a re-download, a re-import,
+ * and a 409 to recover from.
+ */
+export function setBatchDiscipline(discipline) {
+  return serialize(async () => {
+    const batch = await read(KEYS.batch);
+    if (!batch) return null;
+    batch.discipline = discipline;
+    await write(KEYS.batch, batch);
+    return batch.discipline;
+  });
+}
+
+/**
+ * Mark a pairing expired, but only the one that is actually on screen.
+ *
+ * The code being polled and the code in storage can differ: the successful read is one-shot
+ * on the server, so a second poll of a consumed code gets a 404 — and pressing "Start over"
+ * replaces the record while the previous loop is still in flight. Writing the flag
+ * unconditionally lets a dead code's 404 stamp `expired` onto the fresh code the user is
+ * still reading off the screen.
+ */
+export function markPairingExpired(linkCode) {
+  return serialize(async () => {
+    const pairing = await read(KEYS.pairing);
+    if (!pairing || pairing.linkCode !== linkCode) return null;
+    const next = { ...pairing, expired: true };
+    await write(KEYS.pairing, next);
+    return next;
+  });
+}
+
+/**
+ * Record a workout this run created, so later activities do not treat it as pre-existing.
+ *
+ * Subject to the same rule as `patchRun`: with no run record there is no run, and writing
+ * here anyway would leave a list of uuids belonging to a run nobody can see. The next
+ * window would then read them as "created by this run" and hide those workouts from its own
+ * candidates — so a dive would quietly create a second workout on a day that already had one.
+ */
 export function rememberCreatedWorkout(uuid) {
   return serialize(async () => {
+    if (!(await read(KEYS.run))) return null;
     const ids = await read(KEYS.runCreatedWorkoutIds, []);
     if (!ids.includes(uuid)) {
       ids.push(uuid);

@@ -9,15 +9,14 @@
  * Returns null when the depth or the discipline is unknown — the planner leaves the
  * workout unnamed in that case rather than inventing a partial name, and so do we.
  *
- * The strings come from the planner's locale files, with one deliberate correction.
- * Polish needs three plural forms and the planner's locale defines only `_one` and
- * `_other`, so i18next falls back to `_other` for 2–4 and renders "2 nurkowań" where the
- * language wants "2 nurkowania". Counts of 5+ happen to land right, which is why it went
- * unnoticed. Plural category selection here is delegated to `Intl.PluralRules`, so each
- * language gets the forms it actually has rather than the two English has.
+ * The strings are the planner's own, and the two now agree for every language and every
+ * count — `pl.json` gained its `_few` and `_many` forms in the planner shortly after this
+ * was written, closing a gap where 2–4 dives read "2 nurkowań" instead of "2 nurkowania".
  *
- * This is a knowing divergence: for a session of 2–4 dives the extension names a workout
- * correctly and the web app does not. Correcting `pl.json` in the planner would close it.
+ * Plural category selection is delegated to `Intl.PluralRules` rather than reimplemented,
+ * which is what i18next does underneath on the other side, so each language gets the forms
+ * it actually has rather than the two English has. `test/workout-name.test.js` pins the
+ * output against the planner's locale files; if those change, it should fail.
  */
 
 /** Languages the planner ships, in the order the picker shows them. */

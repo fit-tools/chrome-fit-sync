@@ -10,6 +10,7 @@
 import { DEPTH_DISCIPLINES, DISCIPLINE_LABELS } from "./lib/fit-import-logic.js";
 import { autoWorkoutName } from "./lib/workout-name.js";
 import { ITEM_STATE, RUN_PHASE, itemsInOrder, onChange } from "./lib/storage.js";
+import { itemIsPending, itemNeedsUser } from "./lib/run-progress.js";
 
 const viewEl = document.getElementById("view");
 const connectionEl = document.getElementById("connection");
@@ -293,7 +294,36 @@ function coverageNotes(state) {
       `Garmin's activity list ran out before reaching the start of this window (${coverage.scanned} activities read), so older dives in it are missing. Try a window closer to today.`,
     );
   }
+  if (coverage.undated > 0) {
+    notes.push(
+      `${coverage.undated} dive${coverage.undated === 1 ? "" : "s"} had no start time in Garmin's list and could not be placed on a day, so ${coverage.undated === 1 ? "it was" : "they were"} left out. Open ${coverage.undated === 1 ? "it" : "them"} in Garmin Connect to check.`,
+    );
+  }
   return notes.map((text) => element("p", { className: "warn", textContent: text }));
+}
+
+/**
+ * The search, in progress.
+ *
+ * The Cancel button is not a nicety. The search can legitimately sit here for a while —
+ * waiting on a Garmin tab, then walking up to sixty pages of activity list — and if the
+ * worker is evicted while it does, the stored phase stays `discovering` with nothing left
+ * to move it on. Without a way out the popup showed one line of text forever, and the only
+ * escape was clearing extension storage by hand from devtools.
+ */
+function renderDiscovering() {
+  const cancel = element("button", { textContent: "Cancel" });
+  onClick(cancel, () => send("RESET"));
+
+  return [
+    element("p", { textContent: "Looking for dive activities…" }),
+    element("p", {
+      className: "muted",
+      textContent:
+        "Garmin's list has no date filter, so reaching an older window means reading back through everything more recent. This can take a minute.",
+    }),
+    element("div", { className: "actions" }, [cancel]),
+  ];
 }
 
 function renderDiscovery(state) {
@@ -386,8 +416,11 @@ function renderDiscovery(state) {
 }
 
 function renderProgress(state) {
+  // Both numbers come from the same set of rows. They used to be drawn from different ones —
+  // the total from the queue the run built, the count from "not still `discovered`" over all
+  // selected rows — so the bar could show more handled than there were dives to handle.
   const items = itemsInOrder(state.batch).filter((item) => item.selected);
-  const done = items.filter((item) => item.state !== ITEM_STATE.discovered).length;
+  const done = items.filter((item) => !itemIsPending(item)).length;
   const stopping = Boolean(state.run?.stopRequested);
 
   const stop = element("button", {
@@ -448,7 +481,7 @@ function renderFinished(state) {
         textContent: `Complete through ${through}. "New dives only" now starts from there.`,
       }),
     );
-  } else if (review.length > 0 || summary.failed > 0) {
+  } else if (items.some(itemNeedsUser)) {
     nodes.push(
       element("p", {
         className: "warn",
@@ -467,9 +500,10 @@ function renderFinished(state) {
   nodes.push(element("h2", { textContent: "All dives" }), itemList(items));
 
   const actions = [];
-  const remaining = items.filter(
-    (item) => item.selected && item.state === ITEM_STATE.discovered,
-  );
+  // The same predicate the run queues from, so the count offered here and the work actually
+  // picked up cannot disagree — this used to count only `discovered`, which left a row
+  // stranded mid-import by an eviction invisible and unreachable.
+  const remaining = items.filter(itemIsPending);
   if (remaining.length > 0) {
     const carryOn = element("button", {
       className: "primary",
@@ -477,6 +511,17 @@ function renderFinished(state) {
     });
     onClick(carryOn, () => send("START_UPLOAD"));
     actions.push(carryOn);
+  }
+
+  // Kept separate from carrying on, because the two mean different things: one continues
+  // work never started, the other reopens rows the user was already told had failed.
+  if (summary.failed > 0) {
+    const retry = element("button", {
+      className: remaining.length > 0 ? "" : "primary",
+      textContent: `Retry ${summary.failed} failed`,
+    });
+    onClick(retry, () => send("RETRY_FAILED"));
+    actions.push(retry);
   }
 
   const reset = element("button", { textContent: "Done" });
@@ -501,6 +546,17 @@ function reviewRow(item, state) {
         item.error ?? `${item.localDate ?? "unknown date"} already has a workout`,
     }),
   ];
+
+  // Two buttons on this row can both link, so say which state it is in: the workout exists
+  // and only the link is missing, which is why the action is a retry and not a create.
+  if (item.workoutUuid) {
+    nodes.push(
+      element("span", {
+        className: "sub",
+        textContent: "A workout was created for this dive but not linked to it.",
+      }),
+    );
+  }
 
   const actions = element("div", { className: "actions" });
 
@@ -529,11 +585,16 @@ function reviewRow(item, state) {
     actions.append(attach);
   }
 
-  const create = element("button", { textContent: "New workout" });
+  // A dive that already has a workout is not waiting for one to be made — it is waiting for
+  // the link to go through. Offering "New workout" here is how a second empty workout got
+  // created on a day that already had this dive's own.
+  const linked = Boolean(item.workoutUuid);
+  const create = element("button", { textContent: linked ? "Retry link" : "New workout" });
   onClick(create, () =>
     send("RESOLVE_REVIEW", {
       activityId: item.activityId,
-      action: "create",
+      action: linked ? "attach" : "create",
+      workoutUuid: linked ? item.workoutUuid : undefined,
       discipline: state.batch.discipline,
     }),
   );
@@ -630,7 +691,7 @@ const VIEWS = {
   services: renderServices,
   pairing: renderPairing,
   ready: renderReady,
-  discovering: () => [element("p", { textContent: "Looking for dive activities…" })],
+  discovering: renderDiscovering,
   discovery: renderDiscovery,
   progress: renderProgress,
   finished: renderFinished,
