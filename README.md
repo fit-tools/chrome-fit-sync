@@ -147,6 +147,50 @@ result does not actually resolve to `https://api.freediver.club`.
 
 Upload the zip, not the folder. `dist/` and the zip are gitignored.
 
+The build also fails if `package.json` and `manifest.json` disagree on the version, if a
+module something imports did not make it into the package, and if any old `fit-sync-*.zip` is
+left lying around — it deletes them all, because the danger is uploading the wrong one.
+
+## Releasing
+
+```bash
+./bump-version.sh            # asks: patch / minor / major
+./bump-version.sh patch      # non-interactive
+npm run bump -- patch        # same, if the exec bit is missing
+```
+
+It bumps `manifest.json` and `package.json` together, runs the tests and the build, commits
+as `chore(release): vX.Y.Z`, and creates an annotated tag. It **does not push** — the tag is
+the point of no return, and untagging a published release is more work than tagging one. The
+last line prints the two pushes to run.
+
+It refuses to tag when the tests fail, the build fails, the tag already exists, either
+version file has uncommitted changes, or `ENVIRONMENT` is not `production` — all of which
+would otherwise produce a tag whose only outcome is a red workflow.
+
+Pushing the tag is what publishes:
+
+```bash
+git push s master && git push s v0.3.0
+```
+
+`.github/workflows/release.yml` runs the tests, checks the tag against the manifest, builds
+the package, and publishes a GitHub release with the zip attached and notes generated from
+the commits since the last tag. Nothing is published if any of that fails — including the
+build's own refusal to package a source pointed at a local or staging API, so tagging with
+`ENVIRONMENT` left on staging fails in CI rather than shipping.
+
+The tag may carry a prerelease suffix that the manifest cannot: `v0.3.0-beta.1` is checked
+against manifest version `0.3.0` and published marked as a prerelease, since a Chrome
+extension version is only ever dot-separated integers.
+
+The release still has to be uploaded to the Chrome Web Store by hand; the workflow does not
+touch the store.
+
+> If the release step fails with a 403, the repository's **Settings → Actions → General →
+> Workflow permissions** is set to read-only. That setting is a ceiling the workflow cannot
+> raise on its own.
+
 ## Layout
 
 ```
@@ -167,6 +211,9 @@ src/
     storage.js            chrome.storage.local accessors and state enums
     errors.js             ProviderError
 test/                     node --test; `npm test`
+bump-version.sh           bump both version files, commit, tag
+.github/workflows/
+  release.yml             tag push → tests, build, GitHub release
   providers/
     provider.js           destination-provider interface and registry
     freediver.js          link-code pairing plus API client

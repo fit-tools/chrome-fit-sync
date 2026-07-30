@@ -1,0 +1,104 @@
+# Publish a GitHub release when a version tag is pushed.
+#
+#   git tag v0.2.0 && git push s v0.2.0
+#
+# The release carries the same zip you would upload to the Chrome Web Store, built here
+# rather than from whatever happened to be in someone's working tree — which is how a package
+# missing a module got left in the repo root once already.
+#
+# Nothing is published unless the tests pass, the tag agrees with the manifest, and the build
+# accepts the source. `scripts/build.mjs` refuses to build anything pointed at a local or
+# staging API, so tagging with `ENVIRONMENT` left on staging fails here instead of shipping.
+
+name: Release
+
+on:
+  push:
+    tags:
+      # Deliberately loose. These are globs, not regular expressions, and a pattern that is
+      # too clever fails by never matching — a release that silently does not happen. So the
+      # filter only keeps out tags that are obviously not versions, and the manifest check
+      # below is the real gate: it fails loudly on anything that is not a real version.
+      #
+      # Both `v0.2.0` and `0.2.0` are accepted; the leading v is stripped when comparing.
+      - "v[0-9]*"
+      - "[0-9]*"
+
+# Least privilege: the job creates a release and touches nothing else.
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # `node --test` with a glob pattern needs 21+; pin 22 so a runner default drifting
+          # cannot quietly stop the tests from running.
+          node-version: "22"
+
+      # No dependencies, so nothing to install — but say so rather than leaving a reader to
+      # wonder where `npm ci` went.
+      - name: Check for dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            echo "package-lock.json exists — add 'npm ci' to this workflow"
+            exit 1
+          fi
+
+      - name: Test
+        run: npm test
+
+      # A release labelled v0.3.0 containing a 0.2.0 package is worse than a failed build:
+      # the store shows one version, the release page another, and nothing points at which
+      # is real. The manifest's version is the one that ships, so it decides.
+      - name: Check the tag matches the manifest
+        id: version
+        run: |
+          # A Chrome extension version is one to four dot-separated integers and nothing
+          # else — it cannot express a prerelease. So the tag's suffix is compared away
+          # rather than compared: `v0.2.0-beta.1` is a prerelease *of* manifest 0.2.0, which
+          # is the only way to publish one at all.
+          tag="${GITHUB_REF_NAME#v}"
+          tag="${tag%%-*}"
+          manifest="$(node -p 'require("./manifest.json").version')"
+          if [ "$tag" != "$manifest" ]; then
+            echo "Tag $GITHUB_REF_NAME is version '$tag' but manifest.json says '$manifest'."
+            echo "Bump manifest.json and package.json, commit, then re-tag."
+            exit 1
+          fi
+          echo "version=$manifest" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: npm run build
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          # A tag with anything after the patch number — v0.3.0-beta.1, v1.0.0-rc2 — is
+          # published as a prerelease, so "latest" always means a real version.
+          PRERELEASE: ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}
+        run: |
+          zip="fit-sync-$VERSION.zip"
+          test -f "$zip" || { echo "Build produced no $zip"; exit 1; }
+
+          # --generate-notes works out the previous tag itself, and copes with there being
+          # none. Unquoted $PRERELEASE so an empty value disappears rather than becoming an
+          # empty argument.
+          gh release create "$GITHUB_REF_NAME" "$zip" \
+            --title "Fit Sync $VERSION" \
+            --generate-notes \
+            $PRERELEASE
+
+      # The zip is the deliverable; keeping a copy on the run means a release deleted or
+      # edited by hand can still be compared against what the tag actually built.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fit-sync-${{ steps.version.outputs.version }}
+          path: fit-sync-*.zip
+          retention-days: 90
