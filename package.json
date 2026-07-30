@@ -1,6 +1,6 @@
 {
   "name": "fit-sync",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Chromium extension that sends your own Garmin Connect dive activities to a dive-log service.",
   "type": "module",
