@@ -24,7 +24,7 @@ import {
   rememberCreatedWorkout,
   remove,
   renewRun,
-  setBatchDiscipline,
+  setDiscipline,
   updateItem,
   write,
   readAll,
@@ -37,6 +37,7 @@ import {
   windowIsComplete,
 } from "./lib/run-progress.js";
 import {
+  DEFAULT_DISCIPLINE,
   associationDiscipline,
   candidateWorkouts,
   depthDisciplineOf,
@@ -89,7 +90,11 @@ async function startPairing(providerId) {
     deviceName: config.deviceName,
     linkCode: pairing.linkCode,
     expiresAt: pairing.expiresAt,
+    // Composed by the API that issued the code, so it points at that environment's web app.
     redirectUrl: pairing.redirectUrl,
+    // Which API this came from — see `pairingIsCurrent`. Without it, switching ENVIRONMENT
+    // left the previous host's approval URL on screen behind a live-looking button.
+    environment: config.environment,
   });
   void pollPairing();
   return pairing;
@@ -225,6 +230,10 @@ async function discover({ mode, from, to }) {
         startedAtLocal: dive.startedAtLocal ?? null,
         localDate: dive.startedAt ? localDateOf(dive.startedAt, timezone) : null,
         selected: true,
+        // Every session arrives tagged, so an upload is never blocked on a question. CWT is
+        // the overwhelmingly common depth discipline and the row says so plainly, which is a
+        // better starting point than an empty picker the user has to decode.
+        discipline: DEFAULT_DISCIPLINE,
         state: ITEM_STATE.discovered,
         uploadId: null,
         workoutUuid: null,
@@ -249,7 +258,6 @@ async function discover({ mode, from, to }) {
       mode,
       from: from ?? null,
       to: to ?? null,
-      discipline: null,
       order,
       items,
       coverage: {
@@ -307,9 +315,6 @@ async function startUpload({ resume = false } = {}) {
 
   const connection = await requireConnection();
   const provider = getProvider(connection.providerId);
-  if (provider.capabilities.needsDiscipline && !batch.discipline) {
-    throw new Error("Pick a discipline for this batch first");
-  }
 
   const pending = itemsInOrder(batch).filter(itemIsPending);
   const token = crypto.randomUUID();
@@ -342,7 +347,6 @@ async function startUpload({ resume = false } = {}) {
       timezone,
       tabId,
       runToken: token,
-      discipline: batch.discipline,
       language: await currentLanguage(),
     };
 
@@ -819,7 +823,7 @@ async function createAndAttach(context, item) {
     autoWorkoutName({
       deepestDepthM: item.deepestDepthM,
       diveCount: item.diveCount,
-      discipline: context.discipline,
+      discipline: item.discipline,
       language: context.language,
     }) ?? undefined;
 
@@ -875,7 +879,7 @@ function dominantOf(candidate) {
  * @param dominantDiscipline the target's own discipline, inherited when it has one.
  */
 async function attach(context, item, workoutUuid, dominantDiscipline) {
-  const choice = associationDiscipline(dominantDiscipline, context.discipline);
+  const choice = associationDiscipline(dominantDiscipline, item.discipline);
   if (!choice.valid) {
     return void (await updateItem(item.activityId, {
       state: ITEM_STATE.needsReview,
@@ -931,7 +935,7 @@ async function attach(context, item, workoutUuid, dominantDiscipline) {
  * Resolve one row the run handed back.
  * @param action "attach" (to `workoutUuid`), "create" (a new workout), or "skip".
  */
-async function resolveReview({ activityId, action, workoutUuid, discipline }) {
+async function resolveReview({ activityId, action, workoutUuid }) {
   const batch = await read(KEYS.batch);
   const item = batch?.items?.[activityId];
   if (!item) throw new Error("That dive is no longer in the list");
@@ -947,7 +951,6 @@ async function resolveReview({ activityId, action, workoutUuid, discipline }) {
     provider,
     connection,
     timezone: (await read(KEYS.profile))?.timezone ?? "UTC",
-    discipline: discipline ?? batch.discipline,
     language: await currentLanguage(),
   };
 
@@ -1016,6 +1019,19 @@ async function windowForMode({ mode, from, to }) {
  */
 function connectionIsCurrent(connection) {
   return connection?.environment === config.environment;
+}
+
+/**
+ * A pending pairing is only usable against the API that issued it, for the same reason.
+ *
+ * Its `redirectUrl` is composed by that API from its own configured web-app base, so a
+ * pairing started under one ENVIRONMENT carries the *other* environment's approval URL. The
+ * connection was already filtered this way and the pairing was not, which is how switching
+ * to staging left a localhost approval link on screen behind a live-looking button. The
+ * poll loop would eventually 404 and mark it expired, but not before the user pressed it.
+ */
+function pairingIsCurrent(pairing) {
+  return pairing?.environment === config.environment;
 }
 
 async function requireConnection() {
@@ -1196,11 +1212,15 @@ const handlers = {
     connection: connectionIsCurrent(await read(KEYS.connection))
       ? await read(KEYS.connection)
       : null,
+    // Likewise a pairing left over from another environment: hiding it sends the popup back
+    // to Connect, which starts a fresh code against the API actually configured.
+    pairing: pairingIsCurrent(await read(KEYS.pairing)) ? await read(KEYS.pairing) : null,
     language: await currentLanguage(),
     languages: LANGUAGES,
-    providers: PROVIDERS.map(({ id, name, status, capabilities }) => ({
+    providers: PROVIDERS.map(({ id, name, tagline, status, capabilities }) => ({
       id,
       name,
+      tagline,
       status,
       capabilities,
     })),
@@ -1226,7 +1246,7 @@ const handlers = {
   },
   SET_SELECTION: async (message) =>
     updateItem(message.activityId, { selected: message.selected }),
-  SET_DISCIPLINE: (message) => setBatchDiscipline(message.discipline),
+  SET_DISCIPLINE: (message) => setDiscipline(message),
   START_UPLOAD: () => startUpload(),
   RETRY_FAILED: () => retryFailed(),
   RESOLVE_REVIEW: (message) => resolveReview(message),

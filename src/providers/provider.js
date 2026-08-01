@@ -9,8 +9,9 @@
  *
  *   id           stable key used in storage (`connection.providerId`)
  *   name         display name
+ *   tagline      one line under the name on the connect screen
  *   status       "available" | "coming-soon"
- *   capabilities { needsDiscipline, canCreateWorkout }
+ *   capabilities { canCreateWorkout }
  *   auth.begin(deviceName)   -> { linkCode, expiresAt, redirectUrl }
  *   auth.poll(linkCode)      -> { apiKey, expiresAt } | null while unapproved
  *   api.getProfile(cred)                            -> { timezone }

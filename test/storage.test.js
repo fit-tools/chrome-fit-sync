@@ -16,7 +16,7 @@ const {
   patchRun,
   read,
   rememberCreatedWorkout,
-  setBatchDiscipline,
+  setDiscipline,
   updateItem,
   write,
 } = await import("../src/lib/storage.js");
@@ -121,23 +121,46 @@ test("rememberCreatedWorkout writes nothing once the run is gone", async () => {
   assert.deepEqual(await rememberCreatedWorkout("w-1"), ["w-1"], "ids do not duplicate");
 });
 
-test("setBatchDiscipline goes through the same chain as the run's item writes", async () => {
+test("setDiscipline goes through the same chain as the run's item writes", async () => {
   const store = installChromeStub({
-    [KEYS.batch]: batchWith({ a: { activityId: "a" }, b: { activityId: "b" } }),
+    [KEYS.batch]: batchWith({
+      a: { activityId: "a", state: "discovered", discipline: "constant_weight" },
+      b: { activityId: "b", state: "discovered", discipline: "constant_weight" },
+    }),
   });
 
-  // The popup sets the discipline while a run patches rows. Outside the chain, this whole-
+  // The popup retags a session while a run patches rows. Outside the chain, this whole-
   // object write puts back a batch that never saw the upload ids.
   await Promise.all([
-    setBatchDiscipline("constant_weight"),
+    setDiscipline({ activityId: "a", discipline: "free_immersion" }),
     updateItem("a", { uploadId: "up-a" }),
     updateItem("b", { uploadId: "up-b" }),
   ]);
 
   const batch = store.peek(KEYS.batch);
-  assert.equal(batch.discipline, "constant_weight");
+  assert.equal(batch.items.a.discipline, "free_immersion");
+  assert.equal(batch.items.b.discipline, "constant_weight", "only the named row changes");
   assert.equal(batch.items.a.uploadId, "up-a");
   assert.equal(batch.items.b.uploadId, "up-b");
+});
+
+test("applyToAll retags every session that has not gone up yet", async () => {
+  const store = installChromeStub({
+    [KEYS.batch]: batchWith({
+      a: { activityId: "a", state: "discovered", discipline: "constant_weight" },
+      b: { activityId: "b", state: "skipped", discipline: "constant_weight" },
+      // Already uploaded: its discipline is on the server now, so changing the label here
+      // would only make the popup disagree with the workout.
+      c: { activityId: "c", state: "done", discipline: "constant_weight" },
+    }),
+  });
+
+  await setDiscipline({ discipline: "hang", applyToAll: true });
+
+  const batch = store.peek(KEYS.batch);
+  assert.equal(batch.items.a.discipline, "hang");
+  assert.equal(batch.items.b.discipline, "hang");
+  assert.equal(batch.items.c.discipline, "constant_weight", "a synced row keeps its tag");
 });
 
 test("acquireRun lets exactly one of two concurrent attempts through", async () => {

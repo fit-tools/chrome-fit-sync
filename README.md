@@ -55,26 +55,31 @@ installed from the Chrome Web Store.
 
 | Service | Status | Sign-in |
 |---|---|---|
-| [freediver.club](https://freediver.club) | Available | 6-digit link code, see below |
+| [freediver.club](https://freediver.club) | Available | One-click approval, see below |
 
 Adding another one is a self-contained job — see
 [DESTINATIONS.md](./DESTINATIONS.md).
 
 ### freediver.club
 
-Sign-in reuses the same pairing the Apple Watch app uses: the extension asks for a 6-digit
+Sign-in reuses the same pairing the Apple Watch app uses: the extension asks for a link
 code, you approve it in the web app while signed in there, and the extension is handed a
 long-lived key. It never sees your password, and the key is revocable at any time from the
 device list in your profile.
 
+The code itself is never shown. On the watch it has to be, because the code is read off one
+device and typed into another; here the approval URL already carries it, so the button is the
+whole interaction.
+
 1. Click the toolbar icon → **Connect** next to freediver.club.
-2. A 6-digit code appears. Click **Open approval page** and confirm it while signed in to
-   the web app. The code expires after 5 minutes; use **New code** if it lapses.
+2. Click **Open freediver.club** and confirm while signed in to the web app. The link expires
+   after a few minutes; use **New link** if it lapses.
 3. The extension polls in the background and flips to the connected state on its own — you
    can close the popup while this happens.
 
-To revoke it later, either press **disconnect** in the popup (removes the local copy) or
-delete the device from your freediver.club profile (kills the key server-side).
+To revoke it later, either press **Disconnect** on the popup's first screen (removes the
+local copy) or delete the device from your freediver.club profile (kills the key
+server-side).
 
 **Choosing an environment.** `src/config.js` has an `ENVIRONMENT` constant at the top —
 `local`, `staging`, or `production`. It ships as `production` and is intentionally a source
@@ -98,15 +103,42 @@ has to resolve to localhost — the same `/etc/hosts` entry the Apple Watch dev 
 1. Open a `connect.garmin.com` tab and sign in.
 2. Click the icon and pick how far back to look: **New dives** (everything since the last
    sync), one of **1 week / 1 month / 1 year / 10 years**, or an exact date range.
-3. Answer "How did you dive?" — a FIT file does not record which freediving discipline you
-   did, so one is picked for the whole batch and tagged onto every session in it. It is
-   editable per workout in the destination afterwards. Untick anything you do not want,
-   and upload.
+3. Check the tags. A FIT file does not record which freediving discipline you did, so every
+   session arrives as **CWT**; click a tag to change that session, or use **Apply to all**
+   in the picker for a day that was all one discipline. Tags are editable per workout in the
+   destination afterwards too. Untick anything you do not want, and upload.
 4. Dives on a day that already has a workout land in a review queue for you to resolve —
    attach to an existing workout, create a new one, or skip.
 
 The sync runs in the service worker, so closing the popup does not stop it. Reopening shows
 the run where it got to.
+
+## Design
+
+The popup's look comes from a Claude Design canvas — [Freediver mobile app →
+`fit-sync/Fit Sync - Popup Screens.html`](https://claude.ai/design/p/de3e16bf-a3ab-49ac-84ca-03fd795a78df?file=fit-sync%2FFit+Sync+-+Popup+Screens.html).
+`src/popup.css` is a port of its stylesheet and tokens; when the canvas changes, change the
+port rather than redesigning here.
+
+`fonts/` holds the two Lexend subsets it calls for. They ship with the package because an
+extension's content policy blocks a font CDN outright — same reason the lucide icons are an
+inline sprite in `popup.html`. `scripts/build.mjs` fails the build if `popup.css` names an
+asset the package does not contain.
+
+Three things the canvas does not cover, decided here:
+
+- **The tray never scrolls.** Chrome clips past 600px, so exactly one region per screen gives
+  up height and scrolls inside it — the session list, or the review queue. Letting the tray
+  scroll instead put the upload button below the fold on the busiest screen.
+- **Discipline is per session, defaulted to CWT**, not one choice for the whole batch. A
+  diver's day is often mixed, and a batch-wide pick had to be answered before anything could
+  be uploaded. A session already uploaded cannot be retagged — its discipline is on the
+  server.
+- **The pairing code is never shown.** The canvas draws it as that screen's hero, which is
+  right for the watch — read a code off one device, type it into another. In a browser the
+  approval URL already carries it, so the button is the whole interaction.
+
+[DESIGN-BRIEF.md](./DESIGN-BRIEF.md) predates the canvas and describes an earlier direction.
 
 
 

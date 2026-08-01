@@ -1,20 +1,34 @@
 /**
  * Popup — the only UI, and a pure view.
  *
- * It holds no state of its own: every render comes from `chrome.storage.local` via the
- * service worker, and a storage change re-renders. That is what lets the user close the
- * popup (which they must, to approve the pairing code in another tab) and come back to a
- * run that kept going without them.
+ * It holds no state of its own beyond what is on screen this second: every render comes from
+ * `chrome.storage.local` via the service worker, and a storage change re-renders. That is
+ * what lets the user close the popup (which they must, to approve the pairing code in
+ * another tab) and come back to a run that kept going without them.
+ *
+ * The markup follows the Claude Design canvas — a black tray on a dark shell, one orange
+ * accent, colour spent only on discipline identity and status. Classes are shared with
+ * `popup.css`; the names there are the ones used here.
  */
 
-import { DEPTH_DISCIPLINES, DISCIPLINE_LABELS } from "./lib/fit-import-logic.js";
+import {
+  DEFAULT_DISCIPLINE,
+  DEPTH_DISCIPLINES,
+  DISCIPLINE_LABELS,
+} from "./lib/fit-import-logic.js";
 import { autoWorkoutName } from "./lib/workout-name.js";
-import { ITEM_STATE, RUN_PHASE, itemsInOrder, onChange } from "./lib/storage.js";
+import {
+  ITEM_STATE,
+  RUN_PHASE,
+  itemIsRetaggable,
+  itemsInOrder,
+  onChange,
+} from "./lib/storage.js";
 import { itemIsPending, itemNeedsUser } from "./lib/run-progress.js";
 
+const popEl = document.querySelector(".pop");
 const viewEl = document.getElementById("view");
 const connectionEl = document.getElementById("connection");
-const errorEl = document.getElementById("error");
 
 /** Ask the service worker to do something, and surface a failure in the error bar. */
 async function send(type, payload = {}) {
@@ -23,26 +37,33 @@ async function send(type, payload = {}) {
   return reply.data;
 }
 
+/**
+ * The error on screen. Popup-local: the tray is rebuilt on every repaint, so an error that
+ * lived in the DOM alone would vanish the moment anything else changed.
+ */
+let errorText = null;
+
 function showError(error) {
-  errorEl.textContent = String(error?.message ?? error);
-  errorEl.hidden = false;
+  errorText = String(error?.message ?? error);
+  void refresh();
 }
 
 function clearError() {
-  errorEl.hidden = true;
+  errorText = null;
 }
 
 /** Wire a click that runs an async action and reports its failure without dying. */
-function onClick(element, action) {
-  element.addEventListener("click", async () => {
+function onClick(node, action) {
+  node.addEventListener("click", async () => {
     clearError();
-    element.disabled = true;
+    node.disabled = true;
     try {
       await action();
     } catch (error) {
       showError(error);
+      return;
     } finally {
-      element.disabled = false;
+      node.disabled = false;
     }
     await refresh();
   });
@@ -52,6 +73,40 @@ function element(tag, props = {}, children = []) {
   const node = Object.assign(document.createElement(tag), props);
   for (const child of children) node.append(child);
   return node;
+}
+
+/** One lucide glyph from the sprite in popup.html. */
+function icon(name, className = "i") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", className);
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+/**
+ * A button in the design's vocabulary.
+ * @param {{variant?: "pri"|"out"|"soft"|"ghost", small?: boolean, glyph?: string,
+ *   disabled?: boolean, className?: string, onPress?: () => unknown}} options
+ */
+function button(label, { variant = "out", small = false, glyph, disabled, className, onPress } = {}) {
+  const node = element("button", {
+    type: "button",
+    className: ["b", `b-${variant}`, small ? "b-sm" : "", className ?? ""]
+      .filter(Boolean)
+      .join(" "),
+    disabled: Boolean(disabled),
+  });
+  if (glyph) node.append(icon(glyph));
+  node.append(document.createTextNode(label));
+  if (onPress) onClick(node, onPress);
+  return node;
+}
+
+/** @param {"tight"|"grow"|"tight grow"} [modifier] */
+function stack(children, modifier) {
+  return element("div", { className: modifier ? `stack ${modifier}` : "stack" }, children);
 }
 
 /* ------------------------------------------------------------------ *
@@ -69,66 +124,116 @@ function viewFor(state) {
 }
 
 function renderServices(state) {
-  const list = element("div");
+  const rows = element("div");
   for (const provider of state.providers) {
     const available = provider.status === "available";
-    const button = element("button", {
-      className: available ? "primary" : "",
-      textContent: available ? "Connect" : "Coming soon",
-      disabled: !available,
-    });
-    if (available) onClick(button, () => send("START_PAIRING", { providerId: provider.id }));
-    list.append(
-      element("div", { className: "service" }, [
-        element("span", { textContent: provider.name }),
-        button,
+    const row = element("div", { className: available ? "drow" : "drow off" });
+
+    const badge = available
+      ? button("Connect", {
+          variant: "pri",
+          small: true,
+          onPress: () => send("START_PAIRING", { providerId: provider.id }),
+        })
+      : element("span", { className: "badge", textContent: "Coming soon" });
+
+    const mark = element("span", { className: available ? "ic app" : "ic" });
+    if (available) {
+      mark.append(element("img", { src: "../icons/icon-128.png", alt: "" }));
+    } else {
+      mark.textContent = provider.name.slice(0, 2).toUpperCase();
+    }
+
+    row.append(
+      mark,
+      element("span", { className: "bd" }, [
+        element("span", { className: "t", textContent: provider.name }),
+        element("span", { className: "s", textContent: provider.tagline ?? "Dive log" }),
       ]),
+      badge,
     );
+    rows.append(row);
   }
+
   return [
-    element("p", {
-      className: "muted",
-      textContent: "Choose where your Garmin dives should go.",
-    }),
-    list,
+    element("p", { className: "h1", textContent: "Choose where your Garmin dives should go." }),
+    element("div", {}, [
+      element("div", { className: "lab", style: "margin-bottom:4px" }, [
+        element("span", { textContent: "Destination" }),
+      ]),
+      rows,
+    ]),
   ];
 }
 
+/**
+ * Approval, in one press.
+ *
+ * The link code is deliberately not on screen. It used to be the hero of this screen —
+ * 33px mono, tracked, readable across a desk — because the flow it was drawn for was the
+ * watch's: read a code off one device, type it into another. This is a browser extension,
+ * and the approval URL the API composes already carries the code, so the button is the whole
+ * interaction. Showing the code as well only invited the user to look for somewhere to type
+ * it, which is what the first tester did.
+ *
+ * The code still exists and is still what the worker polls on; it just is not the user's
+ * problem.
+ */
 function renderPairing(state) {
   const { pairing } = state;
   const expired = pairing.expired || Date.now() > pairing.expiresAt;
 
-  const nodes = [
-    element("p", { textContent: "Approve this device in your account:" }),
-    element("div", { className: "code", textContent: pairing.linkCode }),
-  ];
-
   if (expired) {
-    nodes.push(
-      element("p", { className: "muted", textContent: "This code has expired." }),
-    );
-  } else {
-    const minutes = Math.max(0, Math.round((pairing.expiresAt - Date.now()) / 60000));
-    nodes.push(
-      element("p", {
-        className: "muted",
-        textContent: `Open the approval page and confirm. Expires in about ${minutes} min.`,
-      }),
-    );
+    return [
+      element("p", { className: "h1", textContent: "This approval link has expired." }),
+      element("div", { className: "bx bx-warn" }, [
+        icon("warn"),
+        element("span", {
+          textContent:
+            "Links last about 12 minutes. Take a new one and approve it in the same browser session.",
+        }),
+      ]),
+      stack([
+        button("New link", {
+          variant: "pri",
+          onPress: () => send("START_PAIRING", { providerId: pairing.providerId }),
+        }),
+        button("Cancel", { variant: "ghost", small: true, onPress: () => send("CANCEL_PAIRING") }),
+      ]),
+    ];
   }
 
-  const open = element("button", { className: "primary", textContent: "Open approval page" });
-  onClick(open, () => chrome.tabs.create({ url: pairing.redirectUrl }));
+  const left = Math.max(0, pairing.expiresAt - Date.now());
+  const minutes = Math.floor(left / 60000);
+  const seconds = Math.floor((left % 60000) / 1000);
 
-  const again = element("button", { textContent: expired ? "New code" : "Start over" });
-  onClick(again, () => send("START_PAIRING", { providerId: pairing.providerId }));
-
-  const cancel = element("button", { className: "link", textContent: "Cancel" });
-  onClick(cancel, () => send("CANCEL_PAIRING"));
-
-  nodes.push(element("div", { className: "actions" }, expired ? [again, cancel] : [open, again]));
-  if (!expired) nodes.push(element("div", { className: "actions" }, [cancel]));
-  return nodes;
+  return [
+    element("p", { className: "h1", textContent: "Approve this device in freediver.club." }),
+    element("p", {
+      className: "sub",
+      textContent:
+        "The button below opens freediver.club and links this extension to your account. " +
+        "Come back here when it says you are done.",
+    }),
+    element("div", { className: "meta-line" }, [
+      icon("clock"),
+      document.createTextNode(`Expires in ${minutes}:${String(seconds).padStart(2, "0")}`),
+    ]),
+    stack([
+      button("Open freediver.club", {
+        variant: "pri",
+        glyph: "ext",
+        onPress: () => chrome.tabs.create({ url: pairing.redirectUrl }),
+      }),
+      element("div", { className: "row" }, [
+        button("Start over", {
+          small: true,
+          onPress: () => send("START_PAIRING", { providerId: pairing.providerId }),
+        }),
+        button("Cancel", { variant: "ghost", small: true, onPress: () => send("CANCEL_PAIRING") }),
+      ]),
+    ]),
+  ];
 }
 
 /**
@@ -163,22 +268,20 @@ function daysAgo(days) {
 }
 
 /**
- * Which `<details>` panels the user has opened. Popup-local.
- *
- * Held out here rather than snapshotted in `refresh()` because a run repaints several times
- * per session, and a panel that closes itself under the cursor mid-edit is worse than one
- * that never opened.
+ * Which `<details>` panels the user has opened. Popup-local, for the same reason the range
+ * is: a run repaints several times per session, and a panel that shuts itself under the
+ * cursor mid-edit is worse than one that never opened.
  */
 const openPanels = new Set();
 
 /** A collapsed panel whose open/closed state survives the repaint. */
 function disclosure(id, summary, children) {
-  const panel = element("details", { id, open: openPanels.has(id) }, [
-    // Carries an id so the repaint can put focus back on it, the way it does for every other
-    // control — otherwise opening the panel by keyboard loses the caret.
-    element("summary", { id: `${id}-summary`, textContent: summary }),
-    ...children,
+  const panel = element("details", { id, className: "disc", open: openPanels.has(id) });
+  const head = element("summary", { id: `${id}-summary`, className: "disc-h" }, [
+    icon("chev-r"),
+    document.createTextNode(summary),
   ]);
+  panel.append(head, ...children);
   panel.addEventListener("toggle", () => {
     // Setting `open` on a freshly built element queues a toggle of its own, so an
     // unconditional repaint here would rebuild the panel, which would toggle, forever.
@@ -199,15 +302,12 @@ function disclosure(id, summary, children) {
  * The first thing a new user saw was a form with a dead default and no obvious action, which
  * is exactly what they reported: "not sure what I should see or do next."
  *
- * It is now the spans people actually think in — a week, a month, a year, everything — each
- * a button that searches immediately, with an explicit range underneath for the one case the
- * spans do not cover. Nothing here is ever disabled.
+ * It is now the spans people actually think in, each searching immediately, with an explicit
+ * range underneath for the one case the spans do not cover. Nothing here is ever disabled.
  *
  * The spans are open-ended at the near end (from N days ago up to now), so "1 week" cannot
  * miss a dive from this morning. Only the explicit range has an end date, and that end is
  * exclusive — the half-open `[from, to)` window every other layer uses.
- *
- * No option caps the result: whatever the span holds is what gets synced.
  */
 function renderReady(state) {
   const nodes = [];
@@ -215,58 +315,84 @@ function renderReady(state) {
   if (state.syncedThrough) {
     // The everyday press. Absent on a fresh install, where there is no "new" to speak of —
     // rather than present and dead, which is what it used to be.
-    const findNew = element("button", { className: "primary", textContent: "New dives" });
-    onClick(findNew, () => send("DISCOVER", { mode: "lastSync" }));
     nodes.push(
-      element("div", { className: "actions" }, [findNew]),
-      element("p", {
-        className: "hint",
-        textContent: `Everything after ${state.syncedThrough.slice(0, 10)}.`,
+      stack(
+        [
+          button("New dives", { variant: "pri", onPress: () => send("DISCOVER", { mode: "lastSync" }) }),
+          element("p", {
+            className: "tiny",
+            textContent: `Everything after ${state.syncedThrough.slice(0, 10)}.`,
+          }),
+        ],
+        "tight",
+      ),
+    );
+  } else {
+    nodes.push(element("p", { className: "h1", textContent: "Choose how far back to look." }));
+  }
+
+  const spans = element("div", { className: "spans" });
+  for (const preset of PRESETS) {
+    spans.append(
+      button(preset.label, {
+        variant: "soft",
+        onPress: () => send("DISCOVER", { mode: "since", from: daysAgo(preset.days) }),
       }),
     );
   }
 
-  const presets = element("div", { className: "presets" });
-  for (const preset of PRESETS) {
-    const button = element("button", { textContent: preset.label });
-    onClick(button, () => send("DISCOVER", { mode: "since", from: daysAgo(preset.days) }));
-    presets.append(button);
-  }
   nodes.push(
-    element("p", { className: "label", textContent: "Search the last" }),
-    presets,
+    stack(
+      [
+        element("div", { className: "lab" }, [element("span", { textContent: "Search the last" })]),
+        spans,
+        ...(state.syncedThrough
+          ? []
+          : [
+              element("p", {
+                className: "tiny",
+                textContent: "Each span searches straight away, up to now.",
+              }),
+            ]),
+      ],
+      "tight",
+    ),
   );
 
   // The fields are rebuilt on every repaint, so what the user typed has to outlive them —
   // opening the naming panel would otherwise silently put the range back to two years.
   const bounds = range ?? { from: daysAgo(DEFAULT_RANGE_DAYS), to: isoDay(new Date()) };
-  const from = element("input", { type: "date", id: "from", value: bounds.from });
-  const to = element("input", { type: "date", id: "to", value: bounds.to });
+  const from = element("input", { type: "date", id: "from", className: "inp", value: bounds.from });
+  const to = element("input", { type: "date", id: "to", className: "inp", value: bounds.to });
   const remember = () => {
     range = { from: from.value, to: to.value };
   };
   from.addEventListener("change", remember);
   to.addEventListener("change", remember);
 
-  const find = element("button", { textContent: "Find dives" });
-  onClick(find, () => {
-    if (!from.value || !to.value) throw new Error("Pick both dates for a range");
-    if (from.value >= to.value) throw new Error("The end date has to be after the start date");
-    return send("DISCOVER", { mode: "range", from: from.value, to: to.value });
-  });
-
   nodes.push(
-    element("p", { className: "label", textContent: "Or an exact range" }),
-    element("div", { className: "row" }, [
-      element("label", { htmlFor: "from", textContent: "From" }),
-      from,
-      element("label", { htmlFor: "to", textContent: "to" }),
-      to,
-    ]),
-    element("div", { className: "actions" }, [find]),
+    stack(
+      [
+        element("div", { className: "lab" }, [element("span", { textContent: "Or an exact range" })]),
+        element("div", { className: "row" }, [from, to]),
+        button("Find dives", {
+          small: true,
+          glyph: "search",
+          onPress: () => {
+            if (!from.value || !to.value) throw new Error("Pick both dates for a range");
+            if (from.value >= to.value) {
+              throw new Error("The end date has to be after the start date");
+            }
+            return send("DISCOVER", { mode: "range", from: from.value, to: to.value });
+          },
+        }),
+        element("p", { className: "tiny", textContent: "End date is exclusive." }),
+      ],
+      "tight",
+    ),
   );
 
-  const language = element("select", { id: "language" });
+  const language = element("select", { id: "language", className: "sel" });
   for (const option of state.languages) {
     language.append(
       element("option", {
@@ -282,6 +408,7 @@ function renderReady(state) {
       await send("SET_LANGUAGE", { language: language.value });
     } catch (error) {
       showError(error);
+      return;
     }
     await refresh();
   });
@@ -289,21 +416,18 @@ function renderReady(state) {
   nodes.push(
     // Behind a disclosure: the default already follows the browser's UI language, so most
     // users never need it, and in front of the button it was one more thing to read past.
-    disclosure("naming", "Workout names", [
-      element("div", { className: "row indent" }, [
-        element("label", { htmlFor: "language", textContent: "Language" }),
-        language,
-      ]),
+    disclosure("naming", "Default workout names", [
+      language,
       // Shows the format rather than describing it, so the choice is checkable before a run
       // rather than after a hundred workouts have been named.
       element("p", {
-        className: "hint",
-        textContent: `New workouts are named like "${autoWorkoutName({
+        className: "tiny",
+        textContent: `New workouts are named like “${autoWorkoutName({
           deepestDepthM: 42,
           diveCount: 12,
-          discipline: "constant_weight",
+          discipline: DEFAULT_DISCIPLINE,
           language: state.language,
-        })}"`,
+        })}”.`,
       }),
     ]),
   );
@@ -312,11 +436,22 @@ function renderReady(state) {
     const summary = summarise(state.batch);
     nodes.push(
       element("p", {
-        className: "muted",
+        className: "tiny",
+        style: "border-top:1px solid var(--border);padding-top:11px",
         textContent: `Last window: ${summary.done} synced, ${summary.review} to review, ${summary.failed} failed.`,
       }),
     );
   }
+
+  // The only place disconnecting makes sense, and deliberately not in the header: the status
+  // chip up there is read far more often than it would ever be pressed.
+  nodes.push(
+    button("Disconnect", {
+      variant: "ghost",
+      small: true,
+      onPress: () => send("DISCONNECT"),
+    }),
+  );
   return nodes;
 }
 
@@ -339,7 +474,9 @@ function coverageNotes(state) {
       `${coverage.undated} session${coverage.undated === 1 ? "" : "s"} had no start time in Garmin's list and could not be placed on a day, so ${coverage.undated === 1 ? "it was" : "they were"} left out. Open ${coverage.undated === 1 ? "it" : "them"} in Garmin Connect to check.`,
     );
   }
-  return notes.map((text) => element("p", { className: "warn", textContent: text }));
+  return notes.map((text) =>
+    element("div", { className: "bx bx-warn" }, [icon("warn"), element("span", { textContent: text })]),
+  );
 }
 
 /**
@@ -352,238 +489,414 @@ function coverageNotes(state) {
  * escape was clearing extension storage by hand from devtools.
  */
 function renderDiscovering() {
-  const cancel = element("button", { textContent: "Cancel" });
-  onClick(cancel, () => send("RESET"));
-
   return [
-    element("p", { textContent: "Looking for freediving sessions…" }),
+    element("div", { className: "pbar ind" }, [element("i")]),
+    element("p", { className: "h1", textContent: "Looking for freediving sessions…" }),
     element("p", {
-      className: "muted",
+      className: "note",
       textContent:
         "Garmin's list has no date filter, so reaching an older window means reading back through everything more recent. This can take a minute.",
     }),
-    element("div", { className: "actions" }, [cancel]),
+    button("Cancel", { small: true, onPress: () => send("RESET") }),
   ];
 }
 
+/* ---------- the discipline tag and its picker ---------- */
+
+/** Which session's picker is open. Popup-local; nothing about it is worth persisting. */
+let openTag = null;
+
+function disciplineOf(item) {
+  return DISCIPLINE_LABELS[item.discipline] ?? DISCIPLINE_LABELS[DEFAULT_DISCIPLINE];
+}
+
+/** The clickable discipline label on a session row. */
+function tagFor(item) {
+  const shown = disciplineOf(item);
+  const retaggable = itemIsRetaggable(item);
+  const node = element("button", {
+    type: "button",
+    id: `tag-${item.activityId}`,
+    className: openTag === item.activityId ? "tag open" : "tag",
+    style: `--dc:${shown.color}`,
+    disabled: !retaggable,
+    title: retaggable
+      ? `${shown.code} — ${shown.name}. Click to change.`
+      : `${shown.code} — already uploaded`,
+  });
+  node.append(element("i"), document.createTextNode(shown.code));
+  if (retaggable) node.append(icon("chev-d"));
+  if (retaggable) {
+    node.addEventListener("click", () => {
+      openTag = openTag === item.activityId ? null : item.activityId;
+      void refresh();
+    });
+  }
+  return node;
+}
+
 /**
- * The found sessions, and the one question that has to be answered before they can go up.
+ * The six disciplines, over the row whose tag was pressed.
  *
- * Order matters here and it used to be wrong. The discipline picker sat under the list, right
- * above the button, next to a list whose every row showed a raw Garmin type key — so it read
- * as a filter over those keys ("show me only the CWT ones") rather than as a label being
- * applied to all of them. It now comes first, phrased as a question, with the two things the
- * user cannot otherwise know: why it is being asked, and that it is not final.
+ * "Apply to all" is here rather than as a separate control because it is the same decision
+ * at a different scope: a day that really was all FIM is one press, and a mixed day is one
+ * press per session. The old batch-wide picker could only express the first, and forced an
+ * answer before anything could be uploaded.
+ */
+function disciplinePicker(item, batch) {
+  const pick = element("div", { className: "pick", id: "discipline-picker" });
+
+  // The "why is it CWT" explanation lives here rather than above the list. On the review
+  // screen it was a paragraph everyone read past on their way to the rows; here it arrives
+  // at the moment the question is actually being asked, and costs nothing until then. The
+  // "click a tag" half is dropped — by this point they have.
+  pick.append(
+    element("p", {
+      className: "why",
+      textContent:
+        "Your Garmin does not record which discipline you dived, so every session arrives " +
+        "as CWT. Change it here, or in freediver.club afterwards.",
+    }),
+  );
+
+  for (const discipline of DEPTH_DISCIPLINES) {
+    const meta = DISCIPLINE_LABELS[discipline];
+    const row = element("button", {
+      type: "button",
+      className: item.discipline === discipline ? "pr on" : "pr",
+      style: `--dc:${meta.color}`,
+    });
+    row.append(
+      element("i"),
+      element("b", { textContent: meta.code }),
+      element("span", { textContent: meta.name }),
+    );
+    row.addEventListener("click", async () => {
+      clearError();
+      openTag = null;
+      try {
+        await send("SET_DISCIPLINE", { activityId: item.activityId, discipline });
+      } catch (error) {
+        showError(error);
+        return;
+      }
+      await refresh();
+    });
+    pick.append(row);
+  }
+
+  const count = itemsInOrder(batch).filter(itemIsRetaggable).length;
+  const applyAll = element("button", { type: "button", className: "ap" });
+  applyAll.append(
+    element("span", { className: "cb" }, [icon("check")]),
+    document.createTextNode(`Apply to all ${count} session${count === 1 ? "" : "s"}`),
+  );
+  applyAll.addEventListener("click", async () => {
+    clearError();
+    openTag = null;
+    try {
+      await send("SET_DISCIPLINE", { discipline: item.discipline, applyToAll: true });
+    } catch (error) {
+      showError(error);
+      return;
+    }
+    await refresh();
+  });
+  pick.append(applyAll);
+  return pick;
+}
+
+/**
+ * The found sessions, and what each will be tagged as.
+ *
+ * The discipline used to be one choice for the whole batch, sitting under the list beside
+ * the button — so it read as a filter over the rows above it, and it blocked the upload
+ * until answered. It is now on the row it describes, pre-filled, and changeable in place.
+ * Nothing here has to be answered before the batch can go up.
  */
 function renderDiscovery(state) {
   const items = itemsInOrder(state.batch);
   const kept = items.filter((item) => item.selected);
 
-  const list = element("div", { className: "list", id: "discovery-list" });
+  const list = element("div", { className: "slist tall", id: "discovery-list" });
   for (const item of items) {
-    const checkbox = element("input", {
-      type: "checkbox",
-      // Stable across re-renders so focus survives the repaint the tick itself triggers.
+    const box = element("button", {
+      type: "button",
       id: `pick-${item.activityId}`,
-      checked: item.selected,
+      className: item.selected ? "cb on" : "cb",
+      title: item.selected ? "Skip this session" : "Include this session",
     });
-    checkbox.addEventListener("change", async () => {
-      clearError();
-      try {
-        await send("SET_SELECTION", {
-          activityId: item.activityId,
-          selected: checkbox.checked,
-        });
-      } catch (error) {
-        showError(error);
-      }
-      await refresh();
-    });
+    box.append(icon("check"));
+    onClick(box, () =>
+      send("SET_SELECTION", { activityId: item.activityId, selected: !item.selected }),
+    );
 
     list.append(
-      element("div", { className: "item" }, [
-        checkbox,
-        element("span", { className: "meta" }, [
-          element("span", { className: "title", textContent: item.name || "Dive" }),
-          // No type key: every row here is an apnea dive now that the search is an exact
-          // allowlist, so printing it added nothing — and it was what made the discipline
-          // picker below look like a filter over those values.
-          element("span", {
-            className: "sub",
-            textContent: item.localDate ?? "unknown date",
-          }),
-        ]),
+      element("div", { className: item.selected ? "srow" : "srow off" }, [
+        box,
+        element("span", { className: "nm", textContent: item.name || "Dive" }),
+        element("span", { className: "dt", textContent: whenOf(item) }),
+        tagFor(item),
       ]),
     );
   }
-
-  const picker = element("select", { id: "discipline" });
-  picker.append(element("option", { value: "", textContent: "Pick a discipline…" }));
-  for (const discipline of DEPTH_DISCIPLINES) {
-    picker.append(
-      element("option", {
-        value: discipline,
-        textContent: DISCIPLINE_LABELS[discipline],
-        selected: state.batch.discipline === discipline,
-      }),
-    );
-  }
-  picker.addEventListener("change", async () => {
-    clearError();
-    try {
-      await send("SET_DISCIPLINE", { discipline: picker.value || null });
-    } catch (error) {
-      showError(error);
-    }
-    await refresh();
-  });
 
   // One Garmin activity is one session holding many dives — the workout it becomes is named
   // "42m CWT · 12 dives". The button used to call them dives, which overstated the count by
-  // roughly an order of magnitude at the exact moment the user was deciding whether to press it.
-  const upload = element("button", {
-    className: "primary",
-    textContent: `Upload ${kept.length} session${kept.length === 1 ? "" : "s"}`,
-    disabled: kept.length === 0 || !state.batch.discipline,
+  // roughly an order of magnitude at the exact moment of deciding whether to press it.
+  const upload = button(`Upload ${kept.length} session${kept.length === 1 ? "" : "s"}`, {
+    variant: "pri",
+    glyph: "up",
+    disabled: kept.length === 0,
+    onPress: () => send("START_UPLOAD"),
   });
-  onClick(upload, () => send("START_UPLOAD"));
 
-  const discard = element("button", { className: "link", textContent: "Discard batch" });
-  onClick(discard, () => send("RESET"));
-
-  // A disabled primary button with nothing next to it is a dead end: the first tester read it
-  // as a bug rather than as a question they had not answered yet. Say which one.
-  const blocker =
-    kept.length === 0
-      ? "Tick at least one session to upload."
-      : !state.batch.discipline
-        ? "Pick a discipline above to enable upload."
-        : null;
-
-  return [
-    element("p", {
-      textContent:
-        `Found ${items.length} freediving session${items.length === 1 ? "" : "s"} ` +
-        (state.batch.to
-          ? `in ${state.batch.from?.slice(0, 10)} – ${state.batch.to.slice(0, 10)}`
-          : `since ${state.batch.from?.slice(0, 10) ?? "the start"}`) +
-        ".",
-    }),
-    // Says what was left out, now that it is left out upstream. Without this, a diver whose
-    // watch auto-logs scuba sees a count far below what Garmin shows them and has no way to
-    // tell a deliberate filter from a broken search.
-    element("p", {
-      className: "muted",
-      textContent:
-        'Only Garmin "Apnea Diving" activities are imported — pool and scuba sessions are left alone.',
-    }),
+  const nodes = [
+    stack(
+      [
+        element("p", {
+          className: "h1",
+          textContent:
+            `Found ${items.length} freediving session${items.length === 1 ? "" : "s"} ` +
+            (state.batch.to
+              ? `in ${state.batch.from?.slice(0, 10)} – ${state.batch.to.slice(0, 10)}`
+              : `since ${state.batch.from?.slice(0, 10) ?? "the start"}`) +
+            ".",
+        }),
+        // Says what was left out, now that it is left out upstream. Without this, a diver
+        // whose watch auto-logs scuba sees a count far below what Garmin shows them and has
+        // no way to tell a deliberate filter from a broken search.
+        element("p", {
+          className: "tiny",
+          textContent:
+            "Only Garmin “Apnea Diving” activities are imported — pool and scuba sessions are left alone.",
+        }),
+      ],
+      "tight",
+    ),
     ...coverageNotes(state),
-    element("div", { className: "ask" }, [
-      element("div", { className: "row" }, [
-        element("label", { htmlFor: "discipline", textContent: "How did you dive?" }),
-        picker,
-      ]),
-      element("p", {
-        className: "hint",
-        textContent:
-          "Your Garmin does not record which freediving discipline you did, so every session " +
-          "below is tagged with this one. You can change it per workout in freediver.club " +
-          "afterwards.",
-      }),
-    ]),
-    element("p", { className: "muted", textContent: "Untick anything you do not want." }),
-    list,
-    // Above the actions, not below them. The popup is within a few pixels of Chrome's 600px
-    // ceiling on this screen, and the whole point of this line is that it is seen without
-    // scrolling — under the button it would be the first thing to fall off.
-    ...(blocker ? [element("p", { className: "hint", textContent: blocker })] : []),
-    element("div", { className: "actions" }, [upload, discard]),
+    stack(
+      [
+        element("div", { className: "lab" }, [
+          element("span", { textContent: "Untick anything you do not want" }),
+          element("span", { className: "n", textContent: `${kept.length} of ${items.length}` }),
+        ]),
+        list,
+      ],
+      "tight grow",
+    ),
+    stack(
+      [
+        // A disabled primary button with nothing beside it is a dead end: the first tester
+        // read one as a bug rather than as something they had not done yet. Say which.
+        ...(kept.length === 0
+          ? [
+              element("div", { className: "reason" }, [
+                icon("alert"),
+                document.createTextNode("Tick at least one session to enable upload."),
+              ]),
+            ]
+          : []),
+        upload,
+        button("Discard batch", { variant: "ghost", small: true, onPress: () => send("RESET") }),
+      ],
+      "tight",
+    ),
   ];
+
+  const open = openTag ? state.batch.items?.[openTag] : null;
+  if (open && itemIsRetaggable(open)) {
+    const scrim = element("div", { className: "scrim" });
+    scrim.addEventListener("click", () => {
+      openTag = null;
+      void refresh();
+    });
+    nodes.push(scrim, disciplinePicker(open, state.batch));
+  }
+  return nodes;
 }
 
 function renderProgress(state) {
   // Both numbers come from the same set of rows. They used to be drawn from different ones —
   // the total from the queue the run built, the count from "not still `discovered`" over all
-  // selected rows — so the bar could show more handled than there were dives to handle.
+  // selected rows — so the bar could show more handled than there were sessions to handle.
   const items = itemsInOrder(state.batch).filter((item) => item.selected);
   const done = items.filter((item) => !itemIsPending(item)).length;
   const stopping = Boolean(state.run?.stopRequested);
+  const percent = items.length === 0 ? 0 : Math.round((done / items.length) * 100);
 
-  const stop = element("button", {
-    textContent: stopping ? "Stopping…" : "Stop",
-    disabled: stopping,
-  });
-  onClick(stop, () => send("STOP_SYNC"));
+  const nodes = [
+    stack(
+      [
+        element("p", {
+          className: "h1",
+          textContent: stopping
+            ? "Stopping after this session"
+            : `${done} of ${items.length} sessions handled`,
+        }),
+        element("div", { className: stopping ? "pbar hold" : "pbar" }, [
+          element("i", { style: `width:${percent}%` }),
+        ]),
+        ...(stopping
+          ? [element("p", { className: "tiny", textContent: `${done} of ${items.length} handled.` })]
+          : []),
+      ],
+      "tight",
+    ),
+  ];
 
-  return [
+  nodes.push(
     element("p", {
-      textContent: stopping
-        ? `Stopping after this session — ${done} of ${items.length} handled.`
-        : `Uploading ${done} of ${items.length}…`,
-    }),
-    element("progress", { max: items.length, value: done }),
-    element("p", {
-      className: "muted",
+      className: "note",
       textContent: stopping
         ? "The session in flight is allowed to finish so its upload is not left unlinked."
         : "You can close this popup — the sync keeps running.",
     }),
-    element("div", { className: "actions" }, [stop]),
+  );
+
+  // What is being written, while it is being written. A batch that is all one discipline says
+  // so; a mixed one says that instead of picking a winner.
+  const disciplines = new Set(items.map((item) => item.discipline));
+  const tagged = element("div", { className: "lab" }, [
+    element("span", { textContent: "Tagged" }),
+  ]);
+  if (disciplines.size === 1) {
+    const meta = DISCIPLINE_LABELS[[...disciplines][0]] ?? DISCIPLINE_LABELS[DEFAULT_DISCIPLINE];
+    tagged.append(
+      element("span", { className: "dpill", style: `--dc:${meta.color}`, textContent: meta.code }),
+    );
+  } else {
+    tagged.append(element("span", { className: "n", textContent: `${disciplines.size} disciplines` }));
+  }
+
+  nodes.push(
+    tagged,
     itemList(items),
-  ];
+    button(stopping ? "Stopping…" : "Stop", {
+      small: true,
+      glyph: stopping ? undefined : "stop",
+      disabled: stopping,
+      onPress: () => send("STOP_SYNC"),
+    }),
+  );
+  return nodes;
 }
 
 function renderFinished(state) {
   const items = itemsInOrder(state.batch);
   const review = items.filter((item) => item.state === ITEM_STATE.needsReview);
   const summary = summarise(state.batch);
+  const nodes = [];
 
-  const nodes = [
-    element("p", {
-      textContent: `${summary.done} synced · ${summary.review} to review · ${summary.failed} failed`,
-    }),
-    ...coverageNotes(state),
-  ];
+  // Only a window covered end to end advances the watermark; anything else keeps the marker
+  // where it was, and the next window will cover this ground again.
+  const through = state.run?.windowComplete
+    ? new Date(state.batch?.to ?? state.batch?.createdAt).toISOString().slice(0, 10)
+    : null;
+  const clean = review.length === 0 && summary.failed === 0 && !state.run?.stopped;
+
+  if (through && clean) {
+    nodes.push(
+      element("div", { className: "head-ok" }, [
+        icon("ok"),
+        element("span", {}, [
+          element("p", { className: "h1", textContent: `Complete through ${through}.` }),
+          element("p", {
+            className: "tiny",
+            style: "margin-top:4px",
+            textContent: "New dives now start from there.",
+          }),
+        ]),
+      ]),
+    );
+  } else {
+    const waiting = items.filter(itemNeedsUser).length;
+    nodes.push(
+      stack(
+        [
+          element("p", {
+            className: "h1",
+            // Never "finished" when it is not. The headline used to say so while the line
+            // directly under it said the opposite.
+            textContent: through
+              ? `Complete through ${through}.`
+              : waiting > 0
+                ? `${waiting} session${waiting === 1 ? "" : "s"} still need${waiting === 1 ? "s" : ""} you.`
+                : "Window not complete.",
+          }),
+          element("p", {
+            className: "tiny",
+            textContent: [
+              through
+                ? "New dives now start from there."
+                : "The window will start here again next time.",
+              through && waiting > 0
+                ? `${waiting} session${waiting === 1 ? " is" : "s are"} still waiting.`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          }),
+        ],
+        "tight",
+      ),
+    );
+  }
+
+  nodes.push(...coverageNotes(state));
 
   if (state.run?.stopped) {
     nodes.push(
-      element("p", {
-        className: "warn",
-        textContent:
-          "Stopped. The sessions not yet handled are still selected — press Upload again to carry on where it left off.",
-      }),
+      element("div", { className: "bx bx-warn" }, [
+        icon("warn"),
+        element("span", {
+          textContent:
+            "Stopped. The sessions not yet handled are still selected — press Upload again to carry on where it left off.",
+        }),
+      ]),
     );
   }
 
-  // Only a window covered end to end advances the backfill; anything else keeps the marker
-  // where it was, and the next window will cover this ground again.
-  if (state.run?.windowComplete) {
-    const through = (state.batch?.to ?? state.batch?.createdAt)
-      ? new Date(state.batch.to ?? state.batch.createdAt).toISOString().slice(0, 10)
-      : null;
-    nodes.push(
-      element("p", {
-        className: "muted",
-        textContent: `Complete through ${through}. "New dives only" now starts from there.`,
-      }),
-    );
-  } else if (items.some(itemNeedsUser)) {
-    nodes.push(
-      element("p", {
-        className: "warn",
-        textContent: "This window is not finished, so the next one will start here again.",
-      }),
-    );
-  }
+  nodes.push(
+    element("div", { className: "tallies" }, [
+      element("div", {}, [
+        element("span", { className: "v ok", textContent: String(summary.done) }),
+        element("span", { className: "k", textContent: "synced" }),
+      ]),
+      element("div", {}, [
+        element("span", {
+          className: summary.review > 0 ? "v warn" : "v",
+          textContent: String(summary.review),
+        }),
+        element("span", { className: "k", textContent: "to review" }),
+      ]),
+      element("div", {}, [
+        element("span", { className: "v", textContent: String(summary.failed) }),
+        element("span", { className: "k", textContent: "failed" }),
+      ]),
+    ]),
+  );
 
   if (review.length > 0) {
-    nodes.push(element("h2", { textContent: "Needs your decision" }));
-    const list = element("div", { className: "list", id: "review-list" });
-    for (const item of review) list.append(reviewRow(item, state));
-    nodes.push(list);
+    // Scrolls, and is the only thing on this screen that does — a window can hand back a
+    // dozen rows to decide about, and clipping them would put the actions out of reach.
+    const queue = element("div", { className: "qlist", id: "review-list" });
+    for (const item of review) queue.append(reviewCard(item));
+    nodes.push(
+      stack(
+        [
+          element("div", { className: "lab", style: "color:var(--warn)" }, [
+            element("span", { textContent: "Needs review" }),
+            element("span", { className: "n", textContent: `${review.length} of ${items.length}` }),
+          ]),
+          queue,
+        ],
+        "tight grow",
+      ),
+    );
+  } else {
+    nodes.push(itemList(items, true));
   }
-
-  nodes.push(element("h2", { textContent: "All sessions" }), itemList(items));
 
   const actions = [];
   // The same predicate the run queues from, so the count offered here and the work actually
@@ -591,30 +904,41 @@ function renderFinished(state) {
   // stranded mid-import by an eviction invisible and unreachable.
   const remaining = items.filter(itemIsPending);
   if (remaining.length > 0) {
-    const carryOn = element("button", {
-      className: "primary",
-      textContent: `Upload remaining ${remaining.length}`,
-    });
-    onClick(carryOn, () => send("START_UPLOAD"));
-    actions.push(carryOn);
+    actions.push(
+      button(`Upload remaining ${remaining.length}`, {
+        variant: "pri",
+        glyph: "up",
+        onPress: () => send("START_UPLOAD"),
+      }),
+    );
   }
 
+  const tail = [];
   // Kept separate from carrying on, because the two mean different things: one continues
   // work never started, the other reopens rows the user was already told had failed.
   if (summary.failed > 0) {
-    const retry = element("button", {
-      className: remaining.length > 0 ? "" : "primary",
-      textContent: `Retry ${summary.failed} failed`,
-    });
-    onClick(retry, () => send("RETRY_FAILED"));
-    actions.push(retry);
+    tail.push(
+      button(`Retry ${summary.failed} failed`, {
+        small: true,
+        glyph: "retry",
+        onPress: () => send("RETRY_FAILED"),
+      }),
+    );
   }
+  tail.push(
+    button("Done", {
+      variant: tail.length === 0 && actions.length === 0 ? "pri" : "ghost",
+      small: tail.length > 0 || actions.length > 0,
+      onPress: () => send("RESET"),
+    }),
+  );
 
-  const reset = element("button", { textContent: "Done" });
-  onClick(reset, () => send("RESET"));
-  actions.push(reset);
-
-  nodes.push(element("div", { className: "actions" }, actions));
+  nodes.push(
+    stack(
+      [...actions, tail.length > 1 ? element("div", { className: "row" }, tail) : tail[0]],
+      "tight",
+    ),
+  );
   return nodes;
 }
 
@@ -623,33 +947,25 @@ function renderFinished(state) {
  * already had a workout (so attaching is the user's call) or something failed in a way
  * that must not be retried blindly.
  */
-function reviewRow(item, state) {
-  const nodes = [
-    element("span", { className: "title", textContent: item.name || "Dive" }),
-    element("span", {
-      className: "sub",
-      textContent:
-        item.error ?? `${item.localDate ?? "unknown date"} already has a workout`,
-    }),
-  ];
-
-  // Two buttons on this row can both link, so say which state it is in: the workout exists
-  // and only the link is missing, which is why the action is a retry and not a create.
-  if (item.workoutUuid) {
-    nodes.push(
-      element("span", {
-        className: "sub",
-        textContent: "A workout was created for this dive but not linked to it.",
+function reviewCard(item) {
+  const card = element("div", { className: "qcard" });
+  card.append(
+    element("div", {}, [
+      element("div", { className: "qt", textContent: item.name || "Dive" }),
+      element("div", {
+        className: "qm",
+        textContent: [item.localDate ?? "unknown date", wallTimeOf(item.startedAtLocal)]
+          .filter(Boolean)
+          .join(" · "),
       }),
-    );
-  }
+    ]),
+  );
 
-  const actions = element("div", { className: "actions" });
-
+  let picker = null;
   if ((item.candidates ?? []).length > 0) {
-    // Unlike the discipline picker, this choice lives nowhere but the DOM until Attach is
+    // Unlike the discipline tag, this choice lives nowhere but the DOM until Attach is
     // pressed, so a repaint would quietly revert it to the first workout of the day.
-    const picker = element("select", { id: `target-${item.activityId}` });
+    picker = element("select", { id: `target-${item.activityId}`, className: "sel" });
     for (const candidate of item.candidates) {
       picker.append(
         element("option", {
@@ -658,65 +974,80 @@ function reviewRow(item, state) {
         }),
       );
     }
-    const attach = element("button", { className: "primary", textContent: "Attach" });
-    onClick(attach, () =>
-      send("RESOLVE_REVIEW", {
-        activityId: item.activityId,
-        action: "attach",
-        workoutUuid: picker.value,
-        discipline: state.batch.discipline,
-      }),
-    );
-    nodes.push(picker);
-    actions.append(attach);
+    card.append(picker);
   }
 
-  // A dive that already has a workout is not waiting for one to be made — it is waiting for
-  // the link to go through. Offering "New workout" here is how a second empty workout got
-  // created on a day that already had this dive's own.
+  // Two buttons on this card can both link, so say which state it is in: the workout exists
+  // and only the link is missing, which is why the action is a retry and not a create.
   const linked = Boolean(item.workoutUuid);
-  const create = element("button", { textContent: linked ? "Retry link" : "New workout" });
-  onClick(create, () =>
-    send("RESOLVE_REVIEW", {
-      activityId: item.activityId,
-      action: linked ? "attach" : "create",
-      workoutUuid: linked ? item.workoutUuid : undefined,
-      discipline: state.batch.discipline,
+  const explain = item.error ?? (linked ? null : `${item.localDate ?? "That day"} already has a workout.`);
+  if (linked) {
+    card.append(
+      element("div", { className: "bx bx-warn", style: "padding:9px 10px" }, [
+        icon("warn"),
+        element("span", {
+          textContent: "A workout was created for this dive but not linked to it.",
+        }),
+      ]),
+    );
+  } else if (explain) {
+    card.append(element("p", { className: "tiny", textContent: explain }));
+  }
+
+  const row = element("div", { className: "row" });
+  if (picker) {
+    row.append(
+      button("Attach", {
+        variant: "pri",
+        small: true,
+        onPress: () =>
+          send("RESOLVE_REVIEW", {
+            activityId: item.activityId,
+            action: "attach",
+            workoutUuid: picker.value,
+          }),
+      }),
+    );
+  }
+  // A dive that already has a workout is not waiting for one to be made — it is waiting for
+  // the link to go through. Offering "Create new" here is how a second empty workout got
+  // created on a day that already had this dive's own.
+  row.append(
+    button(linked ? "Retry link" : "Create new", {
+      small: true,
+      glyph: linked ? "retry" : "plus",
+      onPress: () =>
+        send("RESOLVE_REVIEW", {
+          activityId: item.activityId,
+          action: linked ? "attach" : "create",
+          workoutUuid: linked ? item.workoutUuid : undefined,
+        }),
+    }),
+    button("Skip", {
+      variant: "ghost",
+      small: true,
+      className: "w",
+      onPress: () => send("RESOLVE_REVIEW", { activityId: item.activityId, action: "skip" }),
     }),
   );
 
-  const skip = element("button", { className: "link", textContent: "Skip" });
-  onClick(skip, () =>
-    send("RESOLVE_REVIEW", { activityId: item.activityId, action: "skip" }),
-  );
-
-  actions.append(create, skip);
-  nodes.push(actions);
-  return element("div", { className: "review" }, nodes);
+  card.append(row);
+  return card;
 }
 
-function itemList(items) {
-  const list = element("div", { className: "list", id: "item-list" });
+function itemList(items, tall = false) {
+  const list = element("div", {
+    className: tall ? "slist tall" : "slist",
+    id: "item-list",
+  });
   for (const item of items) {
     list.append(
-      element("div", { className: "item" }, [
-        element("span", { className: "meta" }, [
-          element("span", { className: "title", textContent: item.name || "Dive" }),
-          element("span", {
-            className: "sub",
-            textContent: [
-              item.localDate ?? "unknown date",
-              item.diveCount != null ? `${item.diveCount} dives` : null,
-              item.error,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-          }),
+      element("div", { className: "srow" }, [
+        element("span", { className: "nm", textContent: item.name || "Dive" }),
+        element("span", { className: `st ${statusTone(item)}` }, [
+          element("i"),
+          document.createTextNode(stateLabel(item)),
         ]),
-        element("span", {
-          className: `state ${item.state}`,
-          textContent: stateLabel(item),
-        }),
       ]),
     );
   }
@@ -752,6 +1083,23 @@ function stateLabel(item) {
   }
 }
 
+/** Three semantic colours over neutral: synced green, needs review amber, failed red. */
+function statusTone(item) {
+  switch (item.state) {
+    case ITEM_STATE.done:
+      return "ok";
+    case ITEM_STATE.needsReview:
+      return "warn";
+    case ITEM_STATE.failed:
+      return "bad";
+    case ITEM_STATE.discovered:
+    case ITEM_STATE.skipped:
+      return "queued";
+    default:
+      return "live";
+  }
+}
+
 function summarise(batch) {
   const items = itemsInOrder(batch);
   return {
@@ -761,12 +1109,30 @@ function summarise(batch) {
   };
 }
 
+/** `HH:mm` from a real instant — used for candidate workouts, which carry a zoned time. */
 function timeOf(iso) {
-  if (!iso) return "no time";
+  if (!iso) return null;
   const date = new Date(iso);
   return Number.isNaN(date.getTime())
-    ? "no time"
+    ? null
     : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * `HH:mm` off the dive computer's own clock.
+ *
+ * Read out of the string rather than through `Date`: Garmin's `startTimeLocal` carries no
+ * zone, so parsing it would silently reinterpret the watch's wall time in whatever zone the
+ * browser happens to be in — a dive logged at 08:12 in Bohol would read 01:12 at home. The
+ * whole codebase treats this field as display-only text, and this keeps that true.
+ */
+function wallTimeOf(local) {
+  return /\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})/.exec(String(local ?? ""))?.[1] ?? null;
+}
+
+/** What a session row shows for when it happened. */
+function whenOf(item) {
+  return [item.localDate ?? "no date", wallTimeOf(item.startedAtLocal)].filter(Boolean).join(" ");
 }
 
 /* ------------------------------------------------------------------ *
@@ -784,30 +1150,78 @@ const VIEWS = {
 };
 
 function renderConnection(state) {
-  if (!state.connection) {
-    connectionEl.textContent = "Not connected";
-    return;
-  }
-  const provider = state.providers.find((p) => p.id === state.connection.providerId);
+  const provider = state.connection
+    ? state.providers.find((p) => p.id === state.connection.providerId)
+    : null;
+  connectionEl.className = state.connection ? "acct" : "acct off";
   connectionEl.replaceChildren(
-    element("span", { textContent: `${provider?.name ?? state.connection.providerId} · ` }),
+    element("i"),
+    document.createTextNode(
+      state.connection
+        ? (provider?.name ?? state.connection.providerId)
+        : state.pairing
+          ? "Pairing"
+          : "Not connected",
+    ),
   );
-  const disconnect = element("button", { className: "link", textContent: "disconnect" });
-  onClick(disconnect, () => send("DISCONNECT"));
-  connectionEl.append(disconnect);
+}
+
+/** The error bar, pinned to the foot of the tray. */
+function errorBar() {
+  const bar = element("div", { className: "errbar" });
+  const dismiss = element("button", { type: "button", className: "x", title: "Dismiss" });
+  dismiss.append(icon("x"));
+  dismiss.addEventListener("click", () => {
+    clearError();
+    void refresh();
+  });
+  bar.append(icon("warn"), element("span", { textContent: errorText }), dismiss);
+  return bar;
+}
+
+/**
+ * Put the open discipline picker under the tag that opened it.
+ *
+ * Measured rather than computed: the tag's position depends on where the list is scrolled,
+ * which is not known until the rows are in the document. Clamped so a picker opened from the
+ * last row does not hang off the bottom of the popup.
+ */
+function placePicker() {
+  const pick = document.getElementById("discipline-picker");
+  const tag = openTag && document.getElementById(`tag-${openTag}`);
+  if (!pick || !tag) return;
+
+  const popRect = popEl.getBoundingClientRect();
+  const tagRect = tag.getBoundingClientRect();
+  const top = tagRect.bottom - popRect.top + 6;
+  const highest = popRect.height - pick.offsetHeight - 10;
+  pick.style.top = `${Math.max(10, Math.min(top, highest))}px`;
+  pick.style.right = "15px";
 }
 
 /**
  * Re-render from storage, keeping the user's place.
  *
  * The view is rebuilt wholesale on every change, and during a run that is several writes
- * per dive. Without this, a scrolled list snaps back to the top each time and a focused
- * checkbox loses focus mid-click — the list becomes unusable exactly when there is most to
+ * per session. Without this, a scrolled list snaps back to the top each time and a focused
+ * control loses focus mid-click — the list becomes unusable exactly when there is most to
  * watch. Anything scrollable carries an id ending in `-list`, and rows carry stable ids, so
  * both can be restored by identity rather than by position.
  */
 async function refresh() {
-  const state = await send("GET_STATE");
+  let state;
+  try {
+    state = await send("GET_STATE");
+  } catch (error) {
+    errorText = String(error?.message ?? error);
+    viewEl.replaceChildren(errorBar());
+    return;
+  }
+
+  // Before the render, not after: a run's error has to appear in the same paint that shows
+  // the rows it belongs to, or the user sees a failed row with nothing explaining it until
+  // the next storage write happens along.
+  if (state.run?.error) errorText = state.run.error;
 
   const scrollTops = new Map();
   for (const el of viewEl.querySelectorAll("[id$='-list']")) scrollTops.set(el.id, el.scrollTop);
@@ -820,6 +1234,7 @@ async function refresh() {
 
   renderConnection(state);
   viewEl.replaceChildren(...VIEWS[viewFor(state)](state));
+  if (errorText) viewEl.append(errorBar());
 
   for (const [id, value] of picked) {
     const el = document.getElementById(id);
@@ -835,8 +1250,16 @@ async function refresh() {
     if (top !== undefined) el.scrollTop = top;
   }
 
-  if (state.run?.error) showError(state.run.error);
+  placePicker();
 }
+
+// Escape closes the picker before anything else looks at it.
+addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && openTag) {
+    openTag = null;
+    void refresh();
+  }
+});
 
 // A run writes storage several times per activity; coalesce those into one repaint so the
 // list is not rebuilt from under the user's cursor mid-scroll.

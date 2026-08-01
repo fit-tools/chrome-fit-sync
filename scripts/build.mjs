@@ -72,6 +72,13 @@ cpSync(join(root, "src"), join(dist, "src"), {
   filter: (source) => !/(^|\/)(\.DS_Store|\..*\.sw[po]|.*~)$/.test(source),
 });
 
+// --- fonts ---
+
+// The popup's CSS calls for Lexend, and an extension's content policy blocks a font CDN
+// outright, so the woff2 files ship with it. Copied wholesale (it is two subsets and a
+// licence), then checked below against what the stylesheet actually asks for.
+cpSync(join(root, "fonts"), join(dist, "fonts"), { recursive: true });
+
 // --- icons: copy exactly what the manifest asks for ---
 
 // Derived from the manifest rather than copying icons/ wholesale, so the package never
@@ -100,6 +107,20 @@ for (const file of readdirSync(join(dist, "src"), { recursive: true })) {
     const resolved = join(dist, "src", dirname(String(file)), specifier);
     if (!existsSync(resolved)) {
       throw new Error(`src/${file} imports ${specifier}, which is not in the build`);
+    }
+  }
+}
+
+// --- assert every asset the stylesheet asks for is in the build ---
+
+// Same reasoning as the import scan above: a missing woff2 does not fail the build, it just
+// silently drops the popup back to the system font, which is the sort of regression nobody
+// notices until a screenshot looks wrong.
+for (const css of ["src/popup.css"]) {
+  const source = readFileSync(join(dist, css), "utf8");
+  for (const [, url] of source.matchAll(/url\(\s*["']?(\.[^"')]+)["']?\s*\)/g)) {
+    if (!existsSync(join(dist, dirname(css), url))) {
+      throw new Error(`${css} references ${url}, which is not in the build`);
     }
   }
 }
@@ -136,7 +157,7 @@ const zipName = `fit-sync-${manifest.version}.zip`;
 for (const entry of readdirSync(root)) {
   if (/^fit-sync-.*\.zip$/.test(entry)) rmSync(join(root, entry), { force: true });
 }
-execFileSync("zip", ["-r", "-q", join(root, zipName), "manifest.json", "src", "icons"], {
+execFileSync("zip", ["-r", "-q", join(root, zipName), "manifest.json", "src", "icons", "fonts"], {
   cwd: dist,
 });
 

@@ -27,14 +27,24 @@ export const DEPTH_DISCIPLINES = [
   "other",
 ];
 
-/** Human labels for the popup's discipline picker (short codes as the planner uses). */
+/**
+ * What a session is tagged with until the user says otherwise.
+ *
+ * A FIT file does not record the discipline, and the alternative to a default is a question
+ * that has to be answered before anything can be uploaded. CWT is the common case by a wide
+ * margin, every row shows its tag, and a tag can be changed here or in the destination
+ * afterwards — so a default is honest as long as it is visible, which it is.
+ */
+export const DEFAULT_DISCIPLINE = "constant_weight";
+
+/** Short code, full name, and the planner's hue for each discipline. */
 export const DISCIPLINE_LABELS = {
-  constant_weight: "CWT — constant weight",
-  constant_weight_with_bifins: "CWTB — constant weight bifins",
-  free_immersion: "FIM — free immersion",
-  constant_weight_no_fins: "CNF — constant weight no fins",
-  hang: "Hang",
-  other: "Other",
+  constant_weight: { code: "CWT", name: "constant weight", color: "#EF4444" },
+  constant_weight_with_bifins: { code: "CWTB", name: "bifins", color: "#EC4899" },
+  free_immersion: { code: "FIM", name: "free immersion", color: "#6366F1" },
+  constant_weight_no_fins: { code: "CNF", name: "no fins", color: "#F59E0B" },
+  hang: { code: "Hang", name: "hang", color: "#14B8A6" },
+  other: { code: "Other", name: "other", color: "#6B7280" },
 };
 
 /** Map a wire discipline string to a depth discipline, or null when it is not one. */

@@ -12,11 +12,11 @@
  *   pairing              { providerId, linkCode, expiresAt, redirectUrl, deviceName,
  *                          expired }
  *   profile              { timezone, fetchedAt }
- *   batch                { id, createdAt, mode, from, to, discipline, coverage,
+ *   batch                { id, createdAt, mode, from, to, coverage,
  *                          order: [activityId], items }
  *   batch.items[id]      { activityId, name, typeKey, startedAtGMT, startedAtLocal,
- *                          localDate, selected, state, uploadId, workoutUuid, diveCount,
- *                          deepestDepthM, candidates, duplicate, error }
+ *                          localDate, selected, discipline, state, uploadId, workoutUuid,
+ *                          diveCount, deepestDepthM, candidates, duplicate, error }
  *   run                  { phase, total, index, startedAt, finishedAt, stopRequested,
  *                          stopped, windowComplete, error, lease }
  *   run.lease            { token, workerId, startedAt, heartbeatAt } — see run-lease.js
@@ -229,21 +229,39 @@ export function releaseRun(token) {
 }
 
 /**
- * Set the discipline for the whole batch.
+ * Set the discipline on one session, or on every session in the batch.
+ *
+ * The discipline lives on the item, not the batch: a diver's day is often a mix, and the
+ * batch-wide picker made them choose one label for years of history. Every session starts
+ * at the default and any row can be retagged in place, so nothing has to be answered before
+ * an upload can start. `applyToAll` is the one press that covers a day that really was all
+ * one discipline.
  *
  * Here rather than in the message handler because it is a read-modify-write of the same
  * stored object a run is patching item by item: done outside the chain it can put back a
  * batch that never saw an upload id, and a lost upload id means a re-download, a re-import,
  * and a 409 to recover from.
  */
-export function setBatchDiscipline(discipline) {
+export function setDiscipline({ activityId, discipline, applyToAll = false }) {
   return serialize(async () => {
     const batch = await read(KEYS.batch);
     if (!batch) return null;
-    batch.discipline = discipline;
+    const targets = applyToAll ? Object.keys(batch.items) : [activityId];
+    for (const id of targets) {
+      // A row already uploaded has had its discipline written to the server; changing the
+      // label here would only make the popup disagree with the workout.
+      if (batch.items[id] && itemIsRetaggable(batch.items[id])) {
+        batch.items[id].discipline = discipline;
+      }
+    }
     await write(KEYS.batch, batch);
-    return batch.discipline;
+    return discipline;
   });
+}
+
+/** Whether a session's discipline can still be changed — i.e. it has not gone up yet. */
+export function itemIsRetaggable(item) {
+  return item.state === ITEM_STATE.discovered || item.state === ITEM_STATE.skipped;
 }
 
 /**

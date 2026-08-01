@@ -1,22 +1,57 @@
-:root {
-  --bg: #ffffff;
-  --fg: #16202a;
-  --muted: #64748b;
-  --line: #e2e8f0;
-  --accent: #0d6efd;
-  --ok: #15803d;
-  --warn: #b45309;
-  --bad: #b91c1c;
-  color-scheme: light dark;
+/**
+ * Popup styling, ported from the Claude Design canvas
+ * (Freediver mobile app → fit-sync/Fit Sync - Popup Screens.html).
+ *
+ * The planner's own language: a black content tray sitting on a dark-grey shell, Lexend,
+ * one orange accent, and colour spent only on discipline identity and status. Dark only —
+ * Chrome popups follow the OS theme, but this design commits to one and reads correctly on
+ * both because it never borrows the page's background.
+ */
+
+/* Bundled, not fetched: an extension's CSP blocks a font CDN outright, and the design calls
+   for Lexend specifically. Variable weight, latin + latin-ext (the latter for pl/de), 74 KB
+   together. Korean falls through to the system stack, which is correct — Lexend has no
+   Hangul. OFL, see fonts/LICENSE-Lexend.txt. */
+@font-face {
+  font-family: "Lexend";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../fonts/lexend-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #10161d;
-    --fg: #e7edf3;
-    --muted: #94a3b8;
-    --line: #263241;
-  }
+@font-face {
+  font-family: "Lexend";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../fonts/lexend-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+:root {
+  --font-sans: "Lexend", system-ui, -apple-system, sans-serif;
+
+  --sheet: #16181d;
+  --card: #0c0d0f;
+  --surface-2: #1e2127;
+  --surface-3: #282c34;
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --text: #f4f5f7;
+  --text-dim: #9ca2ac;
+  --text-faint: #666c76;
+  --brand: #f5853a;
+  --brand-press: #e37222;
+  --on-brand: #1a1206;
+  --good: #37c77e;
+  --warn: #f59e0b;
+  --bad: #ef4444;
 }
 
 * {
@@ -25,264 +60,960 @@
 
 body {
   width: 400px;
-  min-height: 220px;
   margin: 0;
-  padding: 12px 14px 14px;
-  background: var(--bg);
-  color: var(--fg);
-  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--sheet);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }
 
-header {
+/* The shell is the popup itself. Chrome clips at 600px, so the tray is what scrolls when a
+   screen runs long — never the body, which would take the header with it. */
+.pop {
+  /* The containing block for the discipline picker and its scrim, both of which have to
+     cover the popup rather than the tray — a scrim that stops at the tray's scroll box
+     leaves the header live behind a modal choice. */
+  position: relative;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--line);
+  flex-direction: column;
+  min-height: 260px;
+  max-height: 600px;
 }
 
-h1 {
+svg.i {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#sprite {
+  display: none;
+}
+
+/* ---------- shell ---------- */
+
+.pop-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 14px 11px;
+}
+
+.pop-head img {
+  width: 19px;
+  height: 19px;
+  display: block;
+  object-fit: contain;
+  border-radius: 5px;
+}
+
+.pop-head .nm {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.acct {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.acct i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--good);
+  display: block;
+}
+
+.acct.off i {
+  background: var(--text-faint);
+}
+
+/* The tray itself never scrolls — the session list does, and it is sized to whatever is
+   left over. Letting the tray scroll instead put the upload button below the fold on the
+   busiest screen (a coverage warning plus a full list), which is the whole failure the
+   reason line above that button exists to prevent. */
+.tray {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--card);
+  border-radius: 18px 18px 0 0;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+/* ---------- type ---------- */
+
+.h1 {
   margin: 0;
-  font-size: 14px;
-  letter-spacing: 0.02em;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.32;
 }
 
-h2 {
-  margin: 12px 0 6px;
+.sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+.tiny {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-faint);
+}
+
+.lab {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.lab .n {
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--text-faint);
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stack.tight {
+  gap: 6px;
+}
+
+/* The block holding the list. It is the only part of a screen allowed to give up height, so
+   everything above and below it stays put however long the batch is. */
+.stack.grow {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* ---------- controls ---------- */
+
+.b {
+  appearance: none;
+  border: 0;
+  width: 100%;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    opacity 0.15s;
+}
+
+.b svg {
+  width: 16px;
+  height: 16px;
+}
+
+.b-pri {
+  background: var(--brand);
+  color: var(--on-brand);
+}
+
+.b-pri:hover:not(:disabled) {
+  background: var(--brand-press);
+}
+
+.b-out {
+  background: transparent;
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.b-out:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.b-soft {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.b-soft:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.b-ghost {
+  background: transparent;
+  color: var(--text-dim);
+}
+
+.b-ghost:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.b-sm {
+  height: 36px;
+  border-radius: 10px;
   font-size: 13px;
 }
 
-p {
-  margin: 6px 0;
-}
-
-.connection {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.muted {
-  color: var(--muted);
-}
-
-button {
-  font: inherit;
-  padding: 6px 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--fg);
-  cursor: pointer;
-}
-
-button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
-
-button:disabled {
-  opacity: 0.5;
+.b:disabled {
+  opacity: 0.42;
   cursor: default;
-}
-
-button.link {
-  padding: 0;
-  border: 0;
-  color: var(--accent);
-  text-decoration: underline;
 }
 
 .row {
   display: flex;
+  gap: 8px;
+}
+
+.spans {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+}
+
+.spans .b {
+  height: 42px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.inp {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  display: flex;
   align-items: center;
   gap: 8px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 
-.row.spread {
-  justify-content: space-between;
+/* Chrome's own date control: keep its picker, lose its chrome. */
+.inp::-webkit-calendar-picker-indicator {
+  margin-left: auto;
+  opacity: 0.45;
+  cursor: pointer;
+  filter: invert(1);
 }
 
-.actions {
+.inp:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--brand);
+}
+
+.sel {
+  width: 100%;
+  height: 38px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.disc {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
   display: flex;
-  gap: 8px;
-  margin-top: 12px;
+  flex-direction: column;
+  gap: 10px;
 }
 
-.service {
+.disc-h {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--line);
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-dim);
+  cursor: pointer;
+  list-style: none;
 }
 
-.code {
-  font: 600 28px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
-  letter-spacing: 6px;
-  text-align: center;
-  padding: 10px 0;
+.disc-h::-webkit-details-marker {
+  display: none;
 }
 
-.list {
-  max-height: 260px;
-  overflow-y: auto;
-  margin: 8px 0;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+.disc-h svg {
+  width: 15px;
+  height: 15px;
+  color: var(--text-faint);
+  transition: transform 0.15s;
 }
 
-.item {
+.disc[open] .disc-h svg {
+  transform: rotate(90deg);
+}
+
+.badge {
+  flex: none;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+/* ---------- destination rows ---------- */
+
+.drow {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 9px;
-  border-bottom: 1px solid var(--line);
+  align-items: center;
+  gap: 11px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--border);
 }
 
-.item:last-child {
-  border-bottom: 0;
+.drow:first-child {
+  padding-top: 4px;
 }
 
-.item .meta {
+.drow.off {
+  opacity: 0.4;
+}
+
+.drow .ic {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+}
+
+.drow .ic.app {
+  background: none;
+}
+
+.drow .ic.app img {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: block;
+  object-fit: contain;
+}
+
+.drow .bd {
   flex: 1;
   min-width: 0;
 }
 
-.item .title {
+.drow .t {
   display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.drow .s {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.drow .b {
+  width: auto;
+  padding: 0 15px;
+}
+
+/* ---------- pairing ---------- */
+
+.meta-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.meta-line svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- notes, banners, reasons ---------- */
+
+.note {
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+.bx {
+  display: flex;
+  gap: 9px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.bx svg {
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+}
+
+.bx-warn {
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+  color: #dca855;
+}
+
+.bx-warn svg {
+  color: var(--warn);
+}
+
+.bx-warn em {
+  display: block;
+  margin-top: 4px;
+  font-style: normal;
+  color: #b7924c;
+}
+
+/* Full-bleed at the foot of the tray, so an error is never mistaken for part of a screen. */
+.errbar {
+  margin: auto -15px -15px;
+  padding: 12px 15px 13px;
+  background: color-mix(in srgb, var(--bad) 15%, transparent);
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #f0a0a0;
+}
+
+.errbar svg {
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  color: var(--bad);
+}
+
+.errbar .x {
+  margin-left: auto;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #f0a0a0;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.reason {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+
+.reason svg {
+  width: 14px;
+  height: 14px;
+  color: var(--warn);
+}
+
+/* ---------- per-session discipline tag ---------- */
+
+.tag {
+  flex: none;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 5px 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--dc);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.tag i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dc);
+  display: block;
+}
+
+.tag svg {
+  width: 11px;
+  height: 11px;
+  color: var(--text-faint);
+}
+
+.tag:hover {
+  background: var(--surface-3);
+}
+
+.tag.open {
+  background: var(--surface-3);
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+
+.tag:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.dpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: var(--dc);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #fff;
+}
+
+/* The picker floats over the tray, so the scrim has to cover the tray and nothing else —
+   the header stays legible and the popup keeps its shape. */
+.scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 5;
+}
+
+.pick {
+  position: absolute;
+  z-index: 6;
+  /* Wider than the design's 200px: it now carries the explanation of why every session
+     starts as CWT, which at 200 wrapped to six lines. */
+  width: 244px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--surface-3);
+  box-shadow: 0 16px 36px -12px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pick .why {
+  margin: 0 0 5px;
+  padding: 6px 8px 9px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.pick .pr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.pick .pr i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dc);
+}
+
+.pick .pr b {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.pick .pr span {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.pick .pr:hover,
+.pick .pr.on {
+  background: var(--surface-2);
+}
+
+.pick .pr.on b {
+  color: var(--dc);
+}
+
+.pick .ap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  margin-top: 5px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.pick .ap .cb {
+  width: 14px;
+  height: 14px;
+}
+
+.pick .ap .cb svg {
+  width: 10px;
+  height: 10px;
+}
+
+/* ---------- session list ---------- */
+
+/* `flex` rather than a plain max-height: the cap is what it wants, the shrink is what makes
+   room for a warning banner without pushing the actions off screen. Two rows is the floor —
+   below that a list stops reading as a list. */
+.slist {
+  flex: 1 1 auto;
+  min-height: 72px;
+  max-height: 100px;
+  border-top: 1px solid var(--border);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 6px;
+}
+
+.slist.tall {
+  max-height: 214px;
+}
+
+.slist::-webkit-scrollbar {
+  width: 3px;
+}
+
+.slist::-webkit-scrollbar-thumb {
+  background: var(--surface-3);
+  border-radius: 3px;
+}
+
+.srow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.srow .nm {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.item .sub {
-  font-size: 11px;
-  color: var(--muted);
+.srow .dt {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
-.state {
-  font-size: 11px;
-  white-space: nowrap;
+.srow.off .nm {
+  color: var(--text-faint);
 }
 
-.state.done {
-  color: var(--ok);
-}
-
-.state.needs_review {
-  color: var(--warn);
-}
-
-.state.failed {
-  color: var(--bad);
-}
-
-select {
-  font: inherit;
-  padding: 5px;
-  max-width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--fg);
-}
-
-input[type="date"] {
-  font: inherit;
-  padding: 5px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--fg);
-}
-
-progress {
-  width: 100%;
-}
-
-.hint {
-  margin: 4px 0 0;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-/* The one question the batch cannot go up without. Boxed so it reads as a decision to make
-   rather than as another line of description above the list. */
-.ask {
-  margin: 10px 0 4px;
-  padding: 8px 9px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-
-.ask .hint {
-  margin-top: 6px;
-}
-
-details {
-  padding: 6px 0;
-  border-top: 1px solid var(--line);
-}
-
-summary {
+.cb {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--text-faint);
+  display: grid;
+  place-items: center;
+  color: transparent;
   cursor: pointer;
-  color: var(--muted);
-  font-size: 12px;
 }
 
-/* Small caps-ish lead-in above a group of controls. Not a heading — it labels the row under
-   it and has to stay quieter than the primary button. */
-.label {
-  margin: 12px 0 6px;
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
+.cb svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 3;
 }
 
-.presets {
+.cb.on {
+  background: var(--text);
+  box-shadow: none;
+  color: var(--card);
+}
+
+.st {
+  flex: none;
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
 
-.presets button {
-  flex: 1 1 auto;
+.st i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  display: block;
 }
 
-.row.indent {
-  margin: 6px 0 2px 22px;
+.st.ok {
+  color: var(--good);
 }
 
-.warn {
-  margin: 6px 0;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
+.st.live {
+  color: var(--brand);
+}
+
+.st.warn {
   color: var(--warn);
-  font-size: 12px;
 }
 
-.error {
-  margin-top: 10px;
-  padding: 7px 9px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--bad) 12%, transparent);
+.st.bad {
   color: var(--bad);
 }
 
-.review {
-  padding: 8px 9px;
-  border-bottom: 1px solid var(--line);
+.st.queued {
+  color: var(--text-faint);
 }
 
-.review:last-child {
-  border-bottom: 0;
+/* ---------- progress ---------- */
+
+.pbar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-3);
+  overflow: hidden;
 }
 
-.review .actions {
-  margin-top: 6px;
+.pbar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--brand);
+}
+
+.pbar.ind i {
+  position: absolute;
+  left: 0;
+  width: 36%;
+  animation: sweep 1.5s cubic-bezier(0.65, 0.05, 0.36, 1) infinite;
+}
+
+.pbar.hold i {
+  background: var(--text-faint);
+}
+
+@keyframes sweep {
+  0% {
+    transform: translateX(-105%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.tallies {
+  display: flex;
+  gap: 22px;
+}
+
+.tallies div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tallies .v {
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.tallies .k {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.tallies .v.ok {
+  color: var(--good);
+}
+
+.tallies .v.warn {
+  color: var(--warn);
+}
+
+/* ---------- review queue ---------- */
+
+/* The review queue. Same arrangement as the session list: it takes the leftover height and
+   scrolls inside it, so however many rows come back the actions stay where they are. */
+.qlist {
+  flex: 1 1 auto;
+  min-height: 96px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.qlist::-webkit-scrollbar {
+  width: 3px;
+}
+
+.qlist::-webkit-scrollbar-thumb {
+  background: var(--surface-3);
+  border-radius: 3px;
+}
+
+.qcard {
+  flex: none;
+  padding: 13px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.qcard .qt {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.qcard .qm {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.qcard .row .b {
+  flex: 1;
+}
+
+.qcard .row .b.w {
+  flex: none;
+  width: auto;
+  padding: 0 14px;
+}
+
+.head-ok {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.head-ok svg {
+  width: 17px;
+  height: 17px;
+  margin-top: 1px;
+  color: var(--good);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

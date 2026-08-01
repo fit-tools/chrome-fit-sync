@@ -59,8 +59,9 @@ async function call(path, { method = "GET", body, apiKey } = {}) {
 export const freediverProvider = {
   id: "freediver",
   name: "freediver.club",
+  tagline: "Training workouts and diary",
   status: "available",
-  capabilities: { needsDiscipline: true, canCreateWorkout: true },
+  capabilities: { canCreateWorkout: true },
 
   auth: {
     /**
