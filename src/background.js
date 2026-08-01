@@ -976,34 +976,8 @@ async function resolveReview({ activityId, action, workoutUuid, discipline }) {
  * ------------------------------------------------------------------ */
 
 /* ------------------------------------------------------------------ *
- * Backfill windows
+ * Search windows
  * ------------------------------------------------------------------ */
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** `YYYY-MM-DD` for a date input, from an ISO instant. */
-function toDateInput(iso) {
-  return new Date(iso).toISOString().slice(0, 10);
-}
-
-/**
- * The window to offer next: starting where the last completed one ended, or at the
- * configured history start on a first run, and `windowDays` wide — never running past
- * today, so the last window of a backfill is simply short.
- */
-async function suggestedWindow() {
-  const syncedThrough = await read(KEYS.syncedThrough);
-  const fromMs = syncedThrough
-    ? Date.parse(syncedThrough)
-    : Date.parse(`${config.sync.historyStart}T00:00:00Z`);
-  const toMs = Math.min(fromMs + config.sync.windowDays * DAY_MS, Date.now());
-
-  // Compared as dates, not instants: the window the user submits is whole days, so being
-  // synced through 00:00 today with a few hours elapsed is caught up, not a window.
-  const from = toDateInput(fromMs);
-  const to = toDateInput(Math.max(toMs, fromMs));
-  return { from, to, caughtUp: to <= from };
-}
 
 /** A `YYYY-MM-DD` from a date input becomes the instant at UTC midnight. */
 function atUtcMidnight(date) {
@@ -1222,9 +1196,6 @@ const handlers = {
     connection: connectionIsCurrent(await read(KEYS.connection))
       ? await read(KEYS.connection)
       : null,
-    suggestedWindow: await suggestedWindow(),
-    windowDays: config.sync.windowDays,
-    historyStart: config.sync.historyStart,
     language: await currentLanguage(),
     languages: LANGUAGES,
     providers: PROVIDERS.map(({ id, name, status, capabilities }) => ({

@@ -131,6 +131,7 @@ export async function listDives({ tabId, from, to }) {
     to: to || undefined,
     pageSize: config.garmin.pageSize,
     maxPages: config.garmin.maxPages,
+    typeKeys: config.garmin.diveTypeKeys,
   });
   return {
     ...result,

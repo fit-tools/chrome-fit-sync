@@ -11,6 +11,8 @@
  * endpoints are for developers editing this file, and are never surfaced in the popup. A
  * user must not be able to be talked into pointing their dives at another host.
  */
+import { DIVE_ACTIVITY_TYPE_KEYS } from "./lib/activity-type.js";
+
 const ENVIRONMENT = "production";
 
 const API_BASES = {
@@ -47,13 +49,11 @@ export const config = {
      */
     maxPages: 60,
     /**
-     * Garmin activity typeKeys we treat as dives. Connect nests these under the
-     * "diving" parent; the list call returns the leaf typeKey, so match on
-     * substrings rather than an exact enum we would have to chase.
-     *
-     * Mirrored in content.js — content scripts cannot import ES modules.
+     * Garmin activity typeKeys we treat as freedives — an exact allowlist, not a
+     * pattern. The reasoning, and what a substring match let through, is written out
+     * in lib/activity-type.js; change it there.
      */
-    diveTypeKeyPatterns: ["diving", "apnea", "freedive"],
+    diveTypeKeys: DIVE_ACTIVITY_TYPE_KEYS,
   },
 
   sync: {
@@ -72,11 +72,10 @@ export const config = {
     // The only bound on a search is `garmin.maxPages` above, which limits how far back the
     // *activity* walk reads, and is reported when hit rather than truncating in silence.
     /**
-     * Width of one backfill window. The popup steps through history this much at a time.
-     * 120 days from the history start below lands the first window on 2024-04-30.
+     * Where "new dives only" starts from when the user has never synced. The popup's spans
+     * ("1 year", "10 years") are relative to today and do not use this; it is only the floor
+     * for the watermark search on a fresh install.
      */
-    windowDays: 120,
-    /** Where a backfill starts when the user has never synced before. */
     historyStart: "2024-01-01",
   },
 };

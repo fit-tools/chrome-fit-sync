@@ -203,27 +203,58 @@ progress {
   width: 100%;
 }
 
-.mode {
-  padding: 7px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.mode:last-of-type {
-  border-bottom: 0;
-}
-
-.mode .hint {
-  margin: 2px 0 0 22px;
+.hint {
+  margin: 4px 0 0;
   font-size: 11px;
   color: var(--muted);
 }
 
-.mode .row.indent {
-  margin: 6px 0 2px 22px;
+/* The one question the batch cannot go up without. Boxed so it reads as a decision to make
+   rather than as another line of description above the list. */
+.ask {
+  margin: 10px 0 4px;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
 }
 
-.mode input[type="radio"]:disabled + label {
-  opacity: 0.5;
+.ask .hint {
+  margin-top: 6px;
+}
+
+details {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Small caps-ish lead-in above a group of controls. Not a heading — it labels the row under
+   it and has to stay quieter than the primary button. */
+.label {
+  margin: 12px 0 6px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.presets button {
+  flex: 1 1 auto;
+}
+
+.row.indent {
+  margin: 6px 0 2px 22px;
 }
 
 .warn {

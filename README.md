@@ -1,7 +1,12 @@
 # Fit Sync
 
-A Chromium (MV3) extension that sends your **own** Garmin Connect dive activities to a
-dive-log service, by uploading the original FIT file.
+A Chromium (MV3) extension that sends your **own** Garmin Connect freedives to a dive-log
+service, by uploading the original FIT file.
+
+Only Garmin's **Apnea Diving** activity type is picked up. Scuba (single- and multi-gas,
+gauge) and pool apnea are never listed, fetched or uploaded — scuba carries a depth profile
+and would import as a freedive you never did, and pool apnea has no depth data for the
+destination to read.
 
 It runs inside the Garmin Connect session you are already signed into — it never asks for
 or stores a Garmin password. Destinations sit behind a provider registry, so the extension
@@ -91,9 +96,13 @@ has to resolve to localhost — the same `/etc/hosts` entry the Apple Watch dev 
 ## Sync your dives
 
 1. Open a `connect.garmin.com` tab and sign in.
-2. Click the icon → **Find dives**. Review the list, untick anything you do not want, pick a
-   discipline for the batch, and upload.
-3. Dives on a day that already has a workout land in a review queue for you to resolve —
+2. Click the icon and pick how far back to look: **New dives** (everything since the last
+   sync), one of **1 week / 1 month / 1 year / 10 years**, or an exact date range.
+3. Answer "How did you dive?" — a FIT file does not record which freediving discipline you
+   did, so one is picked for the whole batch and tagged onto every session in it. It is
+   editable per workout in the destination afterwards. Untick anything you do not want,
+   and upload.
+4. Dives on a day that already has a workout land in a review queue for you to resolve —
    attach to an existing workout, create a new one, or skip.
 
 The sync runs in the service worker, so closing the popup does not stop it. Reopening shows

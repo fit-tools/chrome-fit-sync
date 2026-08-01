@@ -11,8 +11,9 @@
  * leaves this script except the FIT bytes and the activity metadata the popup
  * shows.
  *
- * Content scripts cannot import ES modules, so the few constants shared with
- * config.js are duplicated below.
+ * Content scripts cannot import ES modules. Values shared with config.js therefore
+ * either travel on the message (page size, page cap, the freedive type allowlist) or
+ * are duplicated below with a test pinning the copy to its original.
  */
 
 const GARMIN_ORIGIN = "https://connect.garmin.com";
@@ -23,8 +24,6 @@ const GARMIN_ORIGIN = "https://connect.garmin.com";
  * with a valid session, which is what made this look like an auth problem.
  */
 const GARMIN_API = `${GARMIN_ORIGIN}/gc-api`;
-
-const DIVE_TYPE_KEY_PATTERNS = ["diving", "apnea", "freedive"];
 
 /* ------------------------------------------------------------------ *
  * Garmin API access
@@ -102,11 +101,15 @@ function placeActivity(startedMs, { fromMs = null, toMs = null } = {}) {
   return "take";
 }
 
-function isDiveActivity(activity) {
-  const typeKey = activity?.activityType?.typeKey ?? "";
-  const parentKey = activity?.activityType?.parentTypeId ?? "";
-  const haystack = `${typeKey} ${parentKey}`.toLowerCase();
-  return DIVE_TYPE_KEY_PATTERNS.some((pattern) => haystack.includes(pattern));
+/**
+ * Whether one activity is a freedive we can import.
+ *
+ * The allowlist arrives on the message rather than being duplicated here — see
+ * lib/activity-type.js for which keys are on it and why it is exact rather than a pattern.
+ */
+function isDiveActivity(activity, typeKeys) {
+  const typeKey = activity?.activityType?.typeKey;
+  return typeof typeKey === "string" && typeKeys.includes(typeKey);
 }
 
 /**
@@ -117,10 +120,11 @@ function isDiveActivity(activity) {
  * an old window therefore costs a walk over everything more recent than it — which is why
  * running out of pages has to be reported rather than passed off as the end of the list.
  *
- * @param {{ from?: string, to?: string, pageSize: number, maxPages: number }} options
- *   `from` and `to` are ISO instants; the window is half-open, `[from, to)`.
+ * @param {{ from?: string, to?: string, pageSize: number, maxPages: number,
+ *   typeKeys: string[] }} options `from` and `to` are ISO instants; the window is half-open,
+ *   `[from, to)`. `typeKeys` is the freedive allowlist, sent by the background script.
  */
-async function listDiveActivities({ from, to, pageSize, maxPages }) {
+async function listDiveActivities({ from, to, pageSize, maxPages, typeKeys }) {
   const fromMs = from ? Date.parse(from) : null;
   const toMs = to ? Date.parse(to) : null;
   const dives = [];
@@ -164,11 +168,11 @@ async function listDiveActivities({ from, to, pageSize, maxPages }) {
       }
       if (placement === "skip") {
         // Only dives are counted, so the number the popup shows means something to the user.
-        if (startedMs === null && isDiveActivity(activity)) undated += 1;
+        if (startedMs === null && isDiveActivity(activity, typeKeys)) undated += 1;
         continue;
       }
 
-      if (!isDiveActivity(activity)) continue;
+      if (!isDiveActivity(activity, typeKeys)) continue;
       dives.push({
         activityId: String(activity.activityId),
         name: activity.activityName ?? null,
@@ -316,6 +320,7 @@ const handlers = {
       to: message.to,
       pageSize: message.pageSize ?? 50,
       maxPages: message.maxPages ?? 60,
+      typeKeys: message.typeKeys ?? ["apnea_diving"],
     }),
   FETCH_FIT: (message) => fetchActivityFit(message.activityId),
 };

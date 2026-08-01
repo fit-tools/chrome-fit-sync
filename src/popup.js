@@ -131,103 +131,140 @@ function renderPairing(state) {
   return nodes;
 }
 
-/** The chosen search mode. Lives only while the popup is open. */
-let searchMode = "lastSync";
+/**
+ * How far back the quick buttons look, in days.
+ *
+ * Days rather than calendar arithmetic on purpose: nobody pressing "1 year" means "the same
+ * date last year, unless it was a leap day". These are rough spans and are allowed to be.
+ */
+const PRESETS = [
+  { label: "1 week", days: 7 },
+  { label: "1 month", days: 30 },
+  { label: "1 year", days: 365 },
+  { label: "10 years", days: 3650 },
+];
+
+/** How wide the manual range starts out. */
+const DEFAULT_RANGE_DAYS = 730;
+
+/** The manual range while the popup is open, so a repaint cannot undo a half-typed date. */
+let range = null;
+
+/** `YYYY-MM-DD` in the browser's own calendar — never via toISOString, which is UTC. */
+function isoDay(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function daysAgo(days) {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return isoDay(date);
+}
 
 /**
- * What to search: everything new, everything since a date, or one window.
+ * Which `<details>` panels the user has opened. Popup-local.
  *
- * The everyday case is the first — sign in, press once, take whatever has appeared since
- * last time. The other two exist for backfilling, which is a different job: open-ended from
- * a date, or a window that can be stepped through history.
+ * Held out here rather than snapshotted in `refresh()` because a run repaints several times
+ * per session, and a panel that closes itself under the cursor mid-edit is worse than one
+ * that never opened.
+ */
+const openPanels = new Set();
+
+/** A collapsed panel whose open/closed state survives the repaint. */
+function disclosure(id, summary, children) {
+  const panel = element("details", { id, open: openPanels.has(id) }, [
+    // Carries an id so the repaint can put focus back on it, the way it does for every other
+    // control — otherwise opening the panel by keyboard loses the caret.
+    element("summary", { id: `${id}-summary`, textContent: summary }),
+    ...children,
+  ]);
+  panel.addEventListener("toggle", () => {
+    // Setting `open` on a freshly built element queues a toggle of its own, so an
+    // unconditional repaint here would rebuild the panel, which would toggle, forever.
+    // Only a change the user made is worth re-rendering for.
+    if (panel.open === openPanels.has(id)) return;
+    if (panel.open) openPanels.add(id);
+    else openPanels.delete(id);
+    void refresh();
+  });
+  return panel;
+}
+
+/**
+ * How far back to look. Every option is one press.
  *
- * None of them caps the result: whatever the window holds is what gets synced.
+ * This used to be three radio buttons over two date fields, and on a fresh install the
+ * default radio was *disabled* ("Nothing synced yet. Use one of the options below first").
+ * The first thing a new user saw was a form with a dead default and no obvious action, which
+ * is exactly what they reported: "not sure what I should see or do next."
+ *
+ * It is now the spans people actually think in — a week, a month, a year, everything — each
+ * a button that searches immediately, with an explicit range underneath for the one case the
+ * spans do not cover. Nothing here is ever disabled.
+ *
+ * The spans are open-ended at the near end (from N days ago up to now), so "1 week" cannot
+ * miss a dive from this morning. Only the explicit range has an end date, and that end is
+ * exclusive — the half-open `[from, to)` window every other layer uses.
+ *
+ * No option caps the result: whatever the span holds is what gets synced.
  */
 function renderReady(state) {
-  const suggested = state.suggestedWindow;
-  // With nothing synced yet, "since the last sync" has no anchor and is not a useful
-  // default; fall back to a window.
-  if (!state.syncedThrough && searchMode === "lastSync") searchMode = "range";
-
-  const from = element("input", { type: "date", id: "from", value: suggested.from });
-  const to = element("input", { type: "date", id: "to", value: suggested.to });
-  const since = element("input", {
-    type: "date",
-    id: "since",
-    value: state.syncedThrough?.slice(0, 10) ?? state.historyStart,
-  });
-
-  const find = element("button", { className: "primary", textContent: "Find dives" });
-  onClick(find, () => {
-    if (searchMode === "range" && from.value && to.value && from.value >= to.value) {
-      throw new Error("The end date has to be after the start date");
-    }
-    if (searchMode === "since" && !since.value) throw new Error("Pick a date to search from");
-    return send("DISCOVER", {
-      mode: searchMode,
-      from: searchMode === "since" ? since.value : from.value || undefined,
-      to: searchMode === "range" ? to.value || undefined : undefined,
-    });
-  });
-
   const nodes = [];
 
-  const modes = [
-    {
-      id: "lastSync",
-      label: "New dives only",
-      disabled: !state.syncedThrough,
-      hint: state.syncedThrough
-        ? `Everything after ${state.syncedThrough.slice(0, 10)}.`
-        : "Nothing synced yet. Use one of the options below first.",
-      fields: [],
-    },
-    {
-      id: "since",
-      label: "Since a date",
-      hint: "Every dive from that date onwards, newest first.",
-      fields: [element("label", { htmlFor: "since", textContent: "From" }), since],
-    },
-    {
-      id: "range",
-      label: "A date range",
-      hint: 'Completing a range moves "New dives only" forward to its end.',
-      fields: [
-        element("label", { htmlFor: "from", textContent: "From" }),
-        from,
-        element("label", { htmlFor: "to", textContent: "to" }),
-        to,
-      ],
-    },
-  ];
-
-  for (const mode of modes) {
-    const radio = element("input", {
-      type: "radio",
-      name: "mode",
-      id: `mode-${mode.id}`,
-      checked: searchMode === mode.id,
-      disabled: Boolean(mode.disabled),
-    });
-    radio.addEventListener("change", () => {
-      searchMode = mode.id;
-      void refresh();
-    });
-
-    const block = element("div", { className: "mode" }, [
-      element("div", { className: "row" }, [
-        radio,
-        element("label", { htmlFor: `mode-${mode.id}`, textContent: mode.label }),
-      ]),
-      element("p", { className: "hint", textContent: mode.hint }),
-    ]);
-    // Only the selected mode shows its inputs, so there is never a date field on screen
-    // that the search will ignore.
-    if (searchMode === mode.id && mode.fields.length > 0) {
-      block.append(element("div", { className: "row indent" }, mode.fields));
-    }
-    nodes.push(block);
+  if (state.syncedThrough) {
+    // The everyday press. Absent on a fresh install, where there is no "new" to speak of —
+    // rather than present and dead, which is what it used to be.
+    const findNew = element("button", { className: "primary", textContent: "New dives" });
+    onClick(findNew, () => send("DISCOVER", { mode: "lastSync" }));
+    nodes.push(
+      element("div", { className: "actions" }, [findNew]),
+      element("p", {
+        className: "hint",
+        textContent: `Everything after ${state.syncedThrough.slice(0, 10)}.`,
+      }),
+    );
   }
+
+  const presets = element("div", { className: "presets" });
+  for (const preset of PRESETS) {
+    const button = element("button", { textContent: preset.label });
+    onClick(button, () => send("DISCOVER", { mode: "since", from: daysAgo(preset.days) }));
+    presets.append(button);
+  }
+  nodes.push(
+    element("p", { className: "label", textContent: "Search the last" }),
+    presets,
+  );
+
+  // The fields are rebuilt on every repaint, so what the user typed has to outlive them —
+  // opening the naming panel would otherwise silently put the range back to two years.
+  const bounds = range ?? { from: daysAgo(DEFAULT_RANGE_DAYS), to: isoDay(new Date()) };
+  const from = element("input", { type: "date", id: "from", value: bounds.from });
+  const to = element("input", { type: "date", id: "to", value: bounds.to });
+  const remember = () => {
+    range = { from: from.value, to: to.value };
+  };
+  from.addEventListener("change", remember);
+  to.addEventListener("change", remember);
+
+  const find = element("button", { textContent: "Find dives" });
+  onClick(find, () => {
+    if (!from.value || !to.value) throw new Error("Pick both dates for a range");
+    if (from.value >= to.value) throw new Error("The end date has to be after the start date");
+    return send("DISCOVER", { mode: "range", from: from.value, to: to.value });
+  });
+
+  nodes.push(
+    element("p", { className: "label", textContent: "Or an exact range" }),
+    element("div", { className: "row" }, [
+      element("label", { htmlFor: "from", textContent: "From" }),
+      from,
+      element("label", { htmlFor: "to", textContent: "to" }),
+      to,
+    ]),
+    element("div", { className: "actions" }, [find]),
+  );
 
   const language = element("select", { id: "language" });
   for (const option of state.languages) {
@@ -250,22 +287,25 @@ function renderReady(state) {
   });
 
   nodes.push(
-    element("div", { className: "row" }, [
-      element("label", { htmlFor: "language", textContent: "Workout names" }),
-      language,
+    // Behind a disclosure: the default already follows the browser's UI language, so most
+    // users never need it, and in front of the button it was one more thing to read past.
+    disclosure("naming", "Workout names", [
+      element("div", { className: "row indent" }, [
+        element("label", { htmlFor: "language", textContent: "Language" }),
+        language,
+      ]),
+      // Shows the format rather than describing it, so the choice is checkable before a run
+      // rather than after a hundred workouts have been named.
+      element("p", {
+        className: "hint",
+        textContent: `New workouts are named like "${autoWorkoutName({
+          deepestDepthM: 42,
+          diveCount: 12,
+          discipline: "constant_weight",
+          language: state.language,
+        })}"`,
+      }),
     ]),
-    // Shows the format rather than describing it, so the choice is checkable before a run
-    // rather than after a hundred workouts have been named.
-    element("p", {
-      className: "muted",
-      textContent: `New workouts are named like "${autoWorkoutName({
-        deepestDepthM: 42,
-        diveCount: 12,
-        discipline: "constant_weight",
-        language: state.language,
-      })}"`,
-    }),
-    element("div", { className: "actions" }, [find]),
   );
 
   if (state.batch) {
@@ -291,12 +331,12 @@ function coverageNotes(state) {
   const notes = [];
   if (coverage.reachedPageLimit) {
     notes.push(
-      `Garmin's activity list ran out before reaching the start of this window (${coverage.scanned} activities read), so older dives in it are missing. Try a window closer to today.`,
+      `Garmin's activity list ran out before reaching the start of this window (${coverage.scanned} activities read), so older sessions in it are missing. Try a window closer to today.`,
     );
   }
   if (coverage.undated > 0) {
     notes.push(
-      `${coverage.undated} dive${coverage.undated === 1 ? "" : "s"} had no start time in Garmin's list and could not be placed on a day, so ${coverage.undated === 1 ? "it was" : "they were"} left out. Open ${coverage.undated === 1 ? "it" : "them"} in Garmin Connect to check.`,
+      `${coverage.undated} session${coverage.undated === 1 ? "" : "s"} had no start time in Garmin's list and could not be placed on a day, so ${coverage.undated === 1 ? "it was" : "they were"} left out. Open ${coverage.undated === 1 ? "it" : "them"} in Garmin Connect to check.`,
     );
   }
   return notes.map((text) => element("p", { className: "warn", textContent: text }));
@@ -316,7 +356,7 @@ function renderDiscovering() {
   onClick(cancel, () => send("RESET"));
 
   return [
-    element("p", { textContent: "Looking for dive activities…" }),
+    element("p", { textContent: "Looking for freediving sessions…" }),
     element("p", {
       className: "muted",
       textContent:
@@ -326,6 +366,15 @@ function renderDiscovering() {
   ];
 }
 
+/**
+ * The found sessions, and the one question that has to be answered before they can go up.
+ *
+ * Order matters here and it used to be wrong. The discipline picker sat under the list, right
+ * above the button, next to a list whose every row showed a raw Garmin type key — so it read
+ * as a filter over those keys ("show me only the CWT ones") rather than as a label being
+ * applied to all of them. It now comes first, phrased as a question, with the two things the
+ * user cannot otherwise know: why it is being asked, and that it is not final.
+ */
 function renderDiscovery(state) {
   const items = itemsInOrder(state.batch);
   const kept = items.filter((item) => item.selected);
@@ -356,9 +405,12 @@ function renderDiscovery(state) {
         checkbox,
         element("span", { className: "meta" }, [
           element("span", { className: "title", textContent: item.name || "Dive" }),
+          // No type key: every row here is an apnea dive now that the search is an exact
+          // allowlist, so printing it added nothing — and it was what made the discipline
+          // picker below look like a filter over those values.
           element("span", {
             className: "sub",
-            textContent: `${item.localDate ?? "unknown date"} · ${item.typeKey ?? "dive"}`,
+            textContent: item.localDate ?? "unknown date",
           }),
         ]),
       ]),
@@ -386,9 +438,12 @@ function renderDiscovery(state) {
     await refresh();
   });
 
+  // One Garmin activity is one session holding many dives — the workout it becomes is named
+  // "42m CWT · 12 dives". The button used to call them dives, which overstated the count by
+  // roughly an order of magnitude at the exact moment the user was deciding whether to press it.
   const upload = element("button", {
     className: "primary",
-    textContent: `Upload ${kept.length} dive${kept.length === 1 ? "" : "s"}`,
+    textContent: `Upload ${kept.length} session${kept.length === 1 ? "" : "s"}`,
     disabled: kept.length === 0 || !state.batch.discipline,
   });
   onClick(upload, () => send("START_UPLOAD"));
@@ -396,21 +451,52 @@ function renderDiscovery(state) {
   const discard = element("button", { className: "link", textContent: "Discard batch" });
   onClick(discard, () => send("RESET"));
 
+  // A disabled primary button with nothing next to it is a dead end: the first tester read it
+  // as a bug rather than as a question they had not answered yet. Say which one.
+  const blocker =
+    kept.length === 0
+      ? "Tick at least one session to upload."
+      : !state.batch.discipline
+        ? "Pick a discipline above to enable upload."
+        : null;
+
   return [
     element("p", {
       textContent:
-        `Found ${items.length} dive activit${items.length === 1 ? "y" : "ies"} ` +
+        `Found ${items.length} freediving session${items.length === 1 ? "" : "s"} ` +
         (state.batch.to
           ? `in ${state.batch.from?.slice(0, 10)} – ${state.batch.to.slice(0, 10)}`
           : `since ${state.batch.from?.slice(0, 10) ?? "the start"}`) +
-        ". Untick anything you do not want.",
+        ".",
+    }),
+    // Says what was left out, now that it is left out upstream. Without this, a diver whose
+    // watch auto-logs scuba sees a count far below what Garmin shows them and has no way to
+    // tell a deliberate filter from a broken search.
+    element("p", {
+      className: "muted",
+      textContent:
+        'Only Garmin "Apnea Diving" activities are imported — pool and scuba sessions are left alone.',
     }),
     ...coverageNotes(state),
-    list,
-    element("div", { className: "row" }, [
-      element("label", { htmlFor: "discipline", textContent: "Discipline" }),
-      picker,
+    element("div", { className: "ask" }, [
+      element("div", { className: "row" }, [
+        element("label", { htmlFor: "discipline", textContent: "How did you dive?" }),
+        picker,
+      ]),
+      element("p", {
+        className: "hint",
+        textContent:
+          "Your Garmin does not record which freediving discipline you did, so every session " +
+          "below is tagged with this one. You can change it per workout in freediver.club " +
+          "afterwards.",
+      }),
     ]),
+    element("p", { className: "muted", textContent: "Untick anything you do not want." }),
+    list,
+    // Above the actions, not below them. The popup is within a few pixels of Chrome's 600px
+    // ceiling on this screen, and the whole point of this line is that it is seen without
+    // scrolling — under the button it would be the first thing to fall off.
+    ...(blocker ? [element("p", { className: "hint", textContent: blocker })] : []),
     element("div", { className: "actions" }, [upload, discard]),
   ];
 }
@@ -432,14 +518,14 @@ function renderProgress(state) {
   return [
     element("p", {
       textContent: stopping
-        ? `Stopping after this dive — ${done} of ${items.length} handled.`
+        ? `Stopping after this session — ${done} of ${items.length} handled.`
         : `Uploading ${done} of ${items.length}…`,
     }),
     element("progress", { max: items.length, value: done }),
     element("p", {
       className: "muted",
       textContent: stopping
-        ? "The dive in flight is allowed to finish so its upload is not left unlinked."
+        ? "The session in flight is allowed to finish so its upload is not left unlinked."
         : "You can close this popup — the sync keeps running.",
     }),
     element("div", { className: "actions" }, [stop]),
@@ -464,7 +550,7 @@ function renderFinished(state) {
       element("p", {
         className: "warn",
         textContent:
-          "Stopped. The dives not yet handled are still selected — press Upload again to carry on where it left off.",
+          "Stopped. The sessions not yet handled are still selected — press Upload again to carry on where it left off.",
       }),
     );
   }
@@ -497,7 +583,7 @@ function renderFinished(state) {
     nodes.push(list);
   }
 
-  nodes.push(element("h2", { textContent: "All dives" }), itemList(items));
+  nodes.push(element("h2", { textContent: "All sessions" }), itemList(items));
 
   const actions = [];
   // The same predicate the run queues from, so the count offered here and the work actually
