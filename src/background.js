@@ -89,6 +89,9 @@ async function startPairing(providerId) {
     providerId,
     deviceName: config.deviceName,
     linkCode: pairing.linkCode,
+    // The poll credential, returned once. Kept in storage rather than worker memory so an
+    // evicted worker's alarm-started loop can carry on polling the same pairing.
+    pollToken: pairing.pollToken,
     expiresAt: pairing.expiresAt,
     // Composed by the API that issued the code, so it points at that environment's web app.
     redirectUrl: pairing.redirectUrl,
@@ -133,14 +136,16 @@ async function pollPairingLoop() {
   for (;;) {
     const pairing = await read(KEYS.pairing);
     if (!pairing || pairing.expired) return;
-    if (Date.now() > pairing.expiresAt) {
+    // A pairing stored before the device-link flow has no token and can never be served;
+    // retire it so the popup offers a new link instead of polling a dead code.
+    if (Date.now() > pairing.expiresAt || !pairing.pollToken) {
       await markPairingExpired(pairing.linkCode);
       return;
     }
 
     const provider = getProvider(pairing.providerId);
     try {
-      const result = await provider.auth.poll(pairing.linkCode);
+      const result = await provider.auth.poll(pairing.pollToken);
       if (result) {
         await write(KEYS.connection, {
           providerId: pairing.providerId,
@@ -156,7 +161,8 @@ async function pollPairingLoop() {
         return;
       }
     } catch (error) {
-      // A 404 here means the code was consumed or reaped; anything else is transient. It is
+      // A 404 here means the pairing was consumed or reaped (or the token expired); anything
+      // else is transient. It is
       // marked against the code this loop was polling, not against whatever is in storage
       // now — by the time a 404 comes back the user may already be looking at a new code.
       if (error instanceof ProviderError && error.status === 404) {

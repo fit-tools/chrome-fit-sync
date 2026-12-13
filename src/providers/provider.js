@@ -12,8 +12,8 @@
  *   tagline      one line under the name on the connect screen
  *   status       "available" | "coming-soon"
  *   capabilities { canCreateWorkout }
- *   auth.begin(deviceName)   -> { linkCode, expiresAt, redirectUrl }
- *   auth.poll(linkCode)      -> { apiKey, expiresAt } | null while unapproved
+ *   auth.begin(deviceName)   -> { linkCode, pollToken, expiresAt, redirectUrl }
+ *   auth.poll(pollToken)     -> { apiKey, expiresAt, deviceName } | null while unapproved
  *   api.getProfile(cred)                            -> { timezone }
  *   api.listCandidateWorkouts(cred, startISO, endISO) -> [{ uuid, name, scheduled_at,
  *                                                           dominant_discipline }]

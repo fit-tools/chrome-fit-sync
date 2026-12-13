@@ -9,8 +9,9 @@
  * Shapes:
  *   connection           { providerId, apiKey, expiresAt, deviceName, connectedAt,
  *                          environment }  — environment is which API issued the key
- *   pairing              { providerId, linkCode, expiresAt, redirectUrl, deviceName,
- *                          expired }
+ *   pairing              { providerId, linkCode, pollToken, expiresAt, redirectUrl,
+ *                          deviceName, environment, expired } — pollToken is the
+ *                          poll credential; linkCode identifies the pairing on screen
  *   profile              { timezone, fetchedAt }
  *   batch                { id, createdAt, mode, from, to, coverage,
  *                          order: [activityId], items }

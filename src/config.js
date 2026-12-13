@@ -17,7 +17,7 @@ const ENVIRONMENT = "production";
 
 const API_BASES = {
   local: "http://localhost:3001",
-  staging: "https://api.staging.freediver.club",
+  staging: "https://api-staging.freediver.club",
   production: "https://api.freediver.club",
 };
 

@@ -190,7 +190,7 @@ function renderPairing(state) {
         icon("warn"),
         element("span", {
           textContent:
-            "Links last about 12 minutes. Take a new one and approve it in the same browser session.",
+            "Links last about 5 minutes. Take a new one and approve it in the same browser session.",
         }),
       ]),
       stack([
@@ -208,11 +208,11 @@ function renderPairing(state) {
   const seconds = Math.floor((left % 60000) / 1000);
 
   return [
-    element("p", { className: "h1", textContent: "Approve this device in freediver.club." }),
+    element("p", { className: "h1", textContent: "Approve this device in the Freediver App." }),
     element("p", {
       className: "sub",
       textContent:
-        "The button below opens freediver.club and links this extension to your account. " +
+        "The button below opens the Freediver App and links this extension to your account. " +
         "Come back here when it says you are done.",
     }),
     element("div", { className: "meta-line" }, [
@@ -220,7 +220,7 @@ function renderPairing(state) {
       document.createTextNode(`Expires in ${minutes}:${String(seconds).padStart(2, "0")}`),
     ]),
     stack([
-      button("Open freediver.club", {
+      button("Open the Freediver App", {
         variant: "pri",
         glyph: "ext",
         onPress: () => chrome.tabs.create({ url: pairing.redirectUrl }),
@@ -555,7 +555,7 @@ function disciplinePicker(item, batch) {
       className: "why",
       textContent:
         "Your Garmin does not record which discipline you dived, so every session arrives " +
-        "as CWT. Change it here, or in freediver.club afterwards.",
+        "as CWT. Change it here, or in the Freediver App afterwards.",
     }),
   );
 

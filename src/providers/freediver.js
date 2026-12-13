@@ -1,12 +1,14 @@
 /**
  * freediver.club destination provider.
  *
- * Pairing reuses the Apple Watch link-code flow rather than a browser OAuth round trip:
- * we ask for a 6-digit code, the user approves it while signed in to the web app, and we
- * poll until the API hands us a long-lived key. Nothing here ever sees the user's
- * password, and the key is revocable from the web app's device list.
+ * Pairing is the API's device-link flow (connections v7) rather than a browser OAuth round
+ * trip: we ask for a 6-digit code plus a signed poll token, the user approves the code while
+ * signed in to the web app, and we poll with the token until the API hands us a long-lived
+ * key. The code alone can no longer fetch the key — only the token this extension holds can.
+ * Nothing here ever sees the user's password, and the key is revocable from the web app's
+ * device list.
  *
- * Wire shapes mirror `web/api-freediver-club` and `planner-plus100/src/lib/api/fit-import.ts`.
+ * Wire shapes mirror `cloud-api/apps/api` and `planner-plus100/src/lib/api/fit-import.ts`.
  */
 
 import { config } from "../config.js";
@@ -22,10 +24,11 @@ const settings = config.providers.freediver;
  * Auth is the header, nothing else. Multipart bodies must not carry a hand-set
  * Content-Type; the browser writes the boundary.
  */
-async function call(path, { method = "GET", body, apiKey } = {}) {
+async function call(path, { method = "GET", body, apiKey, pollToken } = {}) {
   const isMultipart = body instanceof FormData;
   const headers = {};
   if (apiKey) headers["x-api-key"] = apiKey;
+  if (pollToken) headers["X-Link-Poll-Token"] = pollToken;
   if (!isMultipart && body !== undefined) headers["Content-Type"] = "application/json";
 
   const response = await fetch(`${settings.apiBase}${path}`, {
@@ -58,41 +61,48 @@ async function call(path, { method = "GET", body, apiKey } = {}) {
 
 export const freediverProvider = {
   id: "freediver",
-  name: "freediver.club",
+  // Shown as a label: the service list and the connection pill.
+  name: "Freediver",
   tagline: "Training workouts and diary",
   status: "available",
   capabilities: { canCreateWorkout: true },
 
   auth: {
     /**
-     * Ask for a pairing code. The API composes `redirect_url` itself from its configured
+     * Start a device link. The API composes `redirect_url` itself from its configured
      * web-app base, so the extension never has to know which environment's app to open.
+     *
+     * `poll_token` is returned only here, only once, and is the sole credential for the
+     * poll — the caller must keep it with the pairing. It is opaque: never parse it.
      */
     async begin(deviceName) {
-      const payload = await call("/connections/link-code", {
+      const payload = await call("/connections/device-link", {
         method: "POST",
-        body: { device_name: deviceName },
+        // Lets the web app's device list show what this key belongs to.
+        body: { device_name: deviceName, integration_type: "fit_sync_extension" },
       });
       const data = payload?.data;
-      if (!data?.link_code) throw new ProviderError(500, "No link code was issued");
+      if (!data?.link_code || !data?.poll_token) {
+        throw new ProviderError(500, "No device link was issued");
+      }
       return {
         linkCode: data.link_code,
+        pollToken: data.poll_token,
         expiresAt: new Date(data.link_code_expiry_date).getTime(),
         redirectUrl: data.redirect_url,
       };
     },
 
     /**
-     * One poll. Returns null while the user has not approved yet.
+     * One poll, authenticated by the poll token from `begin`. Returns null while the user
+     * has not approved yet.
      *
-     * The read is one-shot on the server: the moment it returns a key, the link code is
+     * The read is one-shot on the server: the moment it returns a key, the pairing is
      * cleared and a second call 404s. So the caller must persist what it gets here before
-     * doing anything else.
+     * doing anything else. A missing, forged or expired token is also a 404.
      */
-    async poll(linkCode) {
-      const payload = await call(
-        `/connections/link-code/${encodeURIComponent(linkCode)}/api-key`,
-      );
+    async poll(pollToken) {
+      const payload = await call("/connections/device-link/api-key", { pollToken });
       const data = payload?.data;
       if (!data?.api_key) return null;
       return {

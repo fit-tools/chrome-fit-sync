@@ -29,8 +29,8 @@ export const yourProvider = {
   capabilities: { needsDiscipline: true, canCreateWorkout: true },
 
   auth: {
-    async begin(deviceName) { /* → { linkCode, expiresAt, redirectUrl } */ },
-    async poll(linkCode)    { /* → { apiKey, expiresAt, deviceName } | null */ },
+    async begin(deviceName) { /* → { linkCode, pollToken, expiresAt, redirectUrl } */ },
+    async poll(pollToken)   { /* → { apiKey, expiresAt, deviceName } | null */ },
   },
 
   api: {
@@ -96,7 +96,11 @@ workout already has", which is what the run loop sends when the target has its o
 
 `auth.begin` / `auth.poll` are shaped around a **code-and-approve** flow: the extension asks
 for a code, shows it, opens `redirectUrl` in a tab for the user to confirm, then polls until
-`poll()` stops returning `null`. `expiresAt` is epoch milliseconds; the popup counts down to
+`poll()` stops returning `null`. `poll()` gets the `pollToken` that `begin` returned, which
+the pairing record keeps: a service whose code alone fetches the credential lets anyone who
+guesses a code take the key, so freediver.club's poll is authenticated by a separate token
+(`X-Link-Poll-Token`) only the extension holds. A destination with no such token can return
+its code as `pollToken`. `expiresAt` is epoch milliseconds; the popup counts down to
 it and offers a fresh code once passed.
 
 This is the only sign-in shape the popup renders today. A destination using a redirect-based
@@ -104,7 +108,7 @@ OAuth flow would additionally need a branch in the popup's `pairing` view and pr
 `identity` permission in the manifest — the provider seam allows it, the UI does not yet.
 
 If `poll()` can only ever return the credential **once** (as freediver.club's does — the
-server clears the code as it hands the key over), persist it before doing anything else.
+server clears the pairing as it hands the key over), persist it before doing anything else.
 `background.js` already writes the connection before clearing the pairing record.
 
 ## Capabilities

@@ -14,7 +14,7 @@
   "host_permissions": [
     "https://connect.garmin.com/*",
     "https://api.freediver.club/*",
-    "https://api.staging.freediver.club/*",
+    "https://api-staging.freediver.club/*",
     "http://localhost:3001/*"
   ],
   "background": {

@@ -62,9 +62,9 @@ Adding another one is a self-contained job — see
 
 ### freediver.club
 
-Sign-in reuses the same pairing the Apple Watch app uses: the extension asks for a link
-code, you approve it in the web app while signed in there, and the extension is handed a
-long-lived key. It never sees your password, and the key is revocable at any time from the
+Sign-in uses freediver.club's device-link pairing: the extension asks for a link code and a
+private poll token, you approve the code in the web app while signed in there, and the
+extension, polling with its token, is handed a long-lived key. It never sees your password, and the key is revocable at any time from the
 device list in your profile.
 
 The code itself is never shown. On the watch it has to be, because the code is read off one
