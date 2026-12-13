@@ -1,7 +1,7 @@
 /**
  * A workout this extension creates has to be indistinguishable from one the web app
  * creates — same format, same rounding, same words, same plurals. These pin the output, and
- * the last test pins it against the planner's own locale files so a change on that side
+ * the last test pins it against the web app's own locale files so a change on that side
  * shows up here rather than in a hundred oddly-named workouts.
  */
 import assert from "node:assert/strict";
@@ -47,8 +47,10 @@ test("every discipline code is the same in every language", () => {
 
 test("hang and other are words, so they are translated", () => {
   assert.ok(name({ discipline: "hang", language: "en" }).startsWith("42m Hang"));
-  assert.ok(name({ discipline: "hang", language: "pl" }).startsWith("42m Zwis"));
-  assert.ok(name({ discipline: "other", language: "de" }).startsWith("42m Andere"));
+  // The web app keeps the English loanword in Polish.
+  assert.ok(name({ discipline: "hang", language: "pl" }).startsWith("42m Hang"));
+  assert.ok(name({ discipline: "other", language: "pl" }).startsWith("42m Inne"));
+  assert.ok(name({ discipline: "other", language: "de" }).startsWith("42m Sonstiges"));
   assert.ok(name({ discipline: "other", language: "ko" }).startsWith("42m 기타"));
 });
 
@@ -92,15 +94,13 @@ test("resolveLanguage takes a region tag down to a shipped language", () => {
   assert.equal(resolveLanguage(""), DEFAULT_LANGUAGE);
 });
 
-test("the strings still match the planner's locale files", () => {
+test("the strings still match the web app's locale files", () => {
   // The one thing that cannot be checked from inside this repo alone. Skipped rather than
-  // failed when the sibling checkout is not there, so the suite still runs standalone.
-  const localeDir = new URL(
-    "../../web/planner-plus100/src/lib/i18n/locales/",
-    import.meta.url,
-  );
+  // failed when the sibling checkout is not there, so the suite still runs standalone (CI).
+  // The web app is client-v2; the planner these strings first came from was retired.
+  const localeDir = new URL("../../client-v2/web/src/locales/", import.meta.url);
   if (!existsSync(new URL("pl.json", localeDir))) {
-    console.log("  (planner checkout not present — skipping cross-repo check)");
+    console.log("  (client-v2 checkout not present — skipping cross-repo check)");
     return;
   }
 
@@ -110,12 +110,19 @@ test("the strings still match the planner's locale files", () => {
     const disciplines = locale.disciplines ?? {};
 
     assert.ok(name({ language: code }).includes(" CWT · "), `${code}: CWT code`);
-    assert.equal(disciplines.cwt, "CWT", `${code}: planner's CWT`);
+    assert.equal(disciplines.cwt, "CWT", `${code}: web app's CWT`);
+
+    if (fitImport.other) {
+      assert.ok(
+        name({ discipline: "other", language: code }).startsWith(`42m ${fitImport.other}`),
+        `${code}: other matches the web app`,
+      );
+    }
 
     if (fitImport.hang) {
       assert.ok(
         name({ discipline: "hang", language: code }).startsWith(`42m ${fitImport.hang}`),
-        `${code}: hang matches the planner`,
+        `${code}: hang matches the web app`,
       );
     }
 

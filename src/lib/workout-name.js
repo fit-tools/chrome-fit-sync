@@ -16,10 +16,10 @@
  * Plural category selection is delegated to `Intl.PluralRules` rather than reimplemented,
  * which is what i18next does underneath on the other side, so each language gets the forms
  * it actually has rather than the two English has. `test/workout-name.test.js` pins the
- * output against the planner's locale files; if those change, it should fail.
+ * output against the web app's (client-v2) locale files; if those change, it should fail.
  */
 
-/** Languages the planner ships, in the order the picker shows them. */
+/** Languages the web app ships, in the order the picker shows them. */
 export const LANGUAGES = [
   { code: "en", label: "English" },
   { code: "pl", label: "Polski" },
@@ -45,7 +45,7 @@ const STRINGS = {
     diveCount: { one: "{{count}} dive", other: "{{count}} dives" },
   },
   pl: {
-    hang: "Zwis",
+    hang: "Hang",
     other: "Inne",
     // Polish has four: 1; 2–4; 5+ and the teens; and a fractional "other".
     diveCount: {
@@ -57,7 +57,7 @@ const STRINGS = {
   },
   de: {
     hang: "Hang",
-    other: "Andere",
+    other: "Sonstiges",
     diveCount: { one: "{{count}} Tauchgang", other: "{{count}} Tauchgänge" },
   },
   ko: {
