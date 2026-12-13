@@ -3,10 +3,18 @@
 A Chromium (MV3) extension that sends your **own** Garmin Connect freedives to a dive-log
 service, by uploading the original FIT file.
 
-Only Garmin's **Apnea Diving** activity type is picked up. Scuba (single- and multi-gas,
-gauge) and pool apnea are never listed, fetched or uploaded — scuba carries a depth profile
-and would import as a freedive you never did, and pool apnea has no depth data for the
-destination to read.
+Two kinds of activity are picked up:
+
+- Garmin's **Apnea Diving** activity type — freedives recorded by the watch itself.
+- **Freediver app sessions** — pool sessions recorded with the Freediver Connect IQ app,
+  which Garmin Connect lists as "Other". Most "Other" activities are not freediving
+  (strength, stretching, circuits), so each one is checked twice: its Garmin details must
+  carry Connect IQ data before its file is downloaded, and the file itself must be the
+  Freediver app's before it is uploaded. Anything else stays in Garmin.
+
+Scuba (single- and multi-gas, gauge) and Garmin's own pool apnea are never listed, fetched
+or uploaded — scuba carries a depth profile and would import as a freedive you never did,
+and Garmin's pool apnea has no data for the destination to read.
 
 It runs inside the Garmin Connect session you are already signed into — it never asks for
 or stores a Garmin password. Destinations sit behind a provider registry, so the extension
@@ -101,14 +109,23 @@ has to resolve to localhost — the same `/etc/hosts` entry the Apple Watch dev 
 ## Sync your dives
 
 1. Open a `connect.garmin.com` tab and sign in.
-2. Click the icon and pick how far back to look: **New dives** (everything since the last
-   sync), one of **1 week / 1 month / 1 year / 10 years**, or an exact date range.
+2. Click the icon, choose what to search for — **Garmin dives** or **Freediver app**
+   sessions — and pick how far back to look: **New dives** (everything since the last sync
+   of that kind), one of **1 week / 1 month / 1 year / 10 years**, or an exact date range.
+   A Freediver app search is slower: Garmin lists app sessions as "Other", so each "Other"
+   activity has to be opened to check it.
 3. Check the tags. A FIT file does not record which freediving discipline you did, so every
-   session arrives as **CWT**; click a tag to change that session, or use **Apply to all**
+   session arrives as **CWTB**; click a tag to change that session, or use **Apply to all**
    in the picker for a day that was all one discipline. Tags are editable per workout in the
    destination afterwards too. Untick anything you do not want, and upload.
+   Freediver app sessions are pool sessions and carry pool tags (DYN, DYNB, DNF, STA). The
+   app records the discipline, so the tag usually arrives filled in; a session that followed
+   a planned workout shows **Plan** and takes its discipline from the plan. A session with
+   neither arrives as **DYNB**.
 4. Dives on a day that already has a workout land in a review queue for you to resolve —
-   attach to an existing workout, create a new one, or skip.
+   attach to an existing workout, create a new one, or skip. Freediver app sessions are
+   filed by the server instead — into the planned workout they followed, or a new pool
+   workout — and only come back for review if it still needs a discipline.
 
 The sync runs in the service worker, so closing the popup does not stop it. Reopening shows
 the run where it got to.

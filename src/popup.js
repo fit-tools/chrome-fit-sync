@@ -16,6 +16,12 @@ import {
   DEPTH_DISCIPLINES,
   DISCIPLINE_LABELS,
 } from "./lib/fit-import-logic.js";
+import {
+  DEFAULT_POOL_DISCIPLINE,
+  POOL_DISCIPLINES,
+  POOL_DISCIPLINE_LABELS,
+  needsDiscipline,
+} from "./lib/pool-session.js";
 import { autoWorkoutName } from "./lib/workout-name.js";
 import {
   ITEM_STATE,
@@ -311,17 +317,28 @@ function disclosure(id, summary, children) {
  */
 function renderReady(state) {
   const nodes = [];
+  // Every search on this screen is for the source the toggle shows, and each source keeps
+  // its own "synced through" marker.
+  const source = state.searchSource === "app" ? "app" : "dives";
+  const app = source === "app";
+  const syncedThrough = app ? state.syncedThroughApp : state.syncedThrough;
+  const discover = (payload) => send("DISCOVER", { ...payload, source });
 
-  if (state.syncedThrough) {
+  nodes.push(sourceToggle(source));
+
+  if (syncedThrough) {
     // The everyday press. Absent on a fresh install, where there is no "new" to speak of —
     // rather than present and dead, which is what it used to be.
     nodes.push(
       stack(
         [
-          button("New dives", { variant: "pri", onPress: () => send("DISCOVER", { mode: "lastSync" }) }),
+          button(app ? "New sessions" : "New dives", {
+            variant: "pri",
+            onPress: () => discover({ mode: "lastSync" }),
+          }),
           element("p", {
             className: "tiny",
-            textContent: `Everything after ${state.syncedThrough.slice(0, 10)}.`,
+            textContent: `Everything after ${syncedThrough.slice(0, 10)}.`,
           }),
         ],
         "tight",
@@ -336,7 +353,7 @@ function renderReady(state) {
     spans.append(
       button(preset.label, {
         variant: "soft",
-        onPress: () => send("DISCOVER", { mode: "since", from: daysAgo(preset.days) }),
+        onPress: () => discover({ mode: "since", from: daysAgo(preset.days) }),
       }),
     );
   }
@@ -346,7 +363,7 @@ function renderReady(state) {
       [
         element("div", { className: "lab" }, [element("span", { textContent: "Search the last" })]),
         spans,
-        ...(state.syncedThrough
+        ...(syncedThrough
           ? []
           : [
               element("p", {
@@ -375,7 +392,7 @@ function renderReady(state) {
       [
         element("div", { className: "lab" }, [element("span", { textContent: "Or an exact range" })]),
         element("div", { className: "row" }, [from, to]),
-        button("Find dives", {
+        button(app ? "Find sessions" : "Find dives", {
           small: true,
           glyph: "search",
           onPress: () => {
@@ -383,7 +400,7 @@ function renderReady(state) {
             if (from.value >= to.value) {
               throw new Error("The end date has to be after the start date");
             }
-            return send("DISCOVER", { mode: "range", from: from.value, to: to.value });
+            return discover({ mode: "range", from: from.value, to: to.value });
           },
         }),
         element("p", { className: "tiny", textContent: "End date is exclusive." }),
@@ -456,6 +473,43 @@ function renderReady(state) {
 }
 
 /**
+ * What the search looks for: Garmin's own freedives, or Freediver app sessions.
+ *
+ * One at a time because they cost very different amounts. Dives come straight out of
+ * Garmin's activity list; an app session can only be told apart from a strength or
+ * stretching session by reading each "Other" activity's details, which makes a long window
+ * slow. A dive search never pays for that.
+ */
+function sourceToggle(source) {
+  const option = (value, label) => {
+    const node = button(label, {
+      variant: source === value ? "pri" : "out",
+      small: true,
+      onPress: () => send("SET_SEARCH_SOURCE", { source: value }),
+    });
+    node.setAttribute("aria-pressed", String(source === value));
+    return node;
+  };
+  return stack(
+    [
+      element("div", { className: "lab" }, [element("span", { textContent: "Search for" })]),
+      element("div", { className: "seg", role: "group", id: "search-source" }, [
+        option("dives", "Garmin dives"),
+        option("app", "Freediver app"),
+      ]),
+      element("p", {
+        className: "tiny",
+        textContent:
+          source === "app"
+            ? "Pool sessions recorded with the Freediver watch app. Slower: each “Other” activity in Garmin is checked."
+            : "Garmin “Apnea Diving” activities.",
+      }),
+    ],
+    "tight",
+  );
+}
+
+/**
  * Says plainly when a window's list is not the whole window. A truncated list that looks
  * complete is the worst outcome here — the user would believe a stretch of history was
  * covered when part of it was never even fetched.
@@ -488,14 +542,19 @@ function coverageNotes(state) {
  * to move it on. Without a way out the popup showed one line of text forever, and the only
  * escape was clearing extension storage by hand from devtools.
  */
-function renderDiscovering() {
+function renderDiscovering(state) {
+  const app = state?.searchSource === "app";
   return [
     element("div", { className: "pbar ind" }, [element("i")]),
-    element("p", { className: "h1", textContent: "Looking for freediving sessions…" }),
+    element("p", {
+      className: "h1",
+      textContent: app ? "Looking for Freediver app sessions…" : "Looking for freediving sessions…",
+    }),
     element("p", {
       className: "note",
-      textContent:
-        "Garmin's list has no date filter, so reaching an older window means reading back through everything more recent. This can take a minute.",
+      textContent: app
+        ? "Each “Other” activity in Garmin is opened to check whether the Freediver app recorded it, so a long window takes a while."
+        : "Garmin's list has no date filter, so reaching an older window means reading back through everything more recent. This can take a minute.",
     }),
     button("Cancel", { small: true, onPress: () => send("RESET") }),
   ];
@@ -506,8 +565,47 @@ function renderDiscovering() {
 /** Which session's picker is open. Popup-local; nothing about it is worth persisting. */
 let openTag = null;
 
+/** A pool session with no discipline yet and no plan to take one from: it has to be asked. */
+const PICK_LABEL = { code: "Pick", name: "no discipline recorded", color: "#F59E0B" };
+/** A pool session that followed a planned workout: the plan says what it was. */
+const PLAN_LABEL = { code: "Plan", name: "from the planned workout", color: "#6B7280" };
+
 function disciplineOf(item) {
+  if (item.kind === "pool") {
+    return (
+      POOL_DISCIPLINE_LABELS[item.discipline] ?? (item.planned ? PLAN_LABEL : PICK_LABEL)
+    );
+  }
   return DISCIPLINE_LABELS[item.discipline] ?? DISCIPLINE_LABELS[DEFAULT_DISCIPLINE];
+}
+
+/** What the picker explains, at the moment it asks. */
+function pickerWhy(item) {
+  if (item.kind !== "pool") {
+    return (
+      "Your Garmin does not record which discipline you dived, so every session arrives " +
+      "as CWTB. Change it here, or in the Freediver App afterwards."
+    );
+  }
+  if (item.disciplineSource === "file") {
+    return "Recorded by the Freediver app on your watch. Change it only if it is wrong.";
+  }
+  if (item.planned && !item.discipline) {
+    return (
+      "This session followed a planned workout, so its discipline comes from the plan. " +
+      "Pick one only to override it."
+    );
+  }
+  if (item.disciplineSource === "default") {
+    return (
+      "The Freediver app did not record a discipline for this pool session, so it arrives " +
+      "as DYNB. Change it here, or in the Freediver App afterwards."
+    );
+  }
+  return (
+    "The Freediver app did not record a discipline for this pool session. Pick the one you " +
+    "trained — it is needed before upload."
+  );
 }
 
 /** The clickable discipline label on a session row. */
@@ -550,17 +648,15 @@ function disciplinePicker(item, batch) {
   // screen it was a paragraph everyone read past on their way to the rows; here it arrives
   // at the moment the question is actually being asked, and costs nothing until then. The
   // "click a tag" half is dropped — by this point they have.
-  pick.append(
-    element("p", {
-      className: "why",
-      textContent:
-        "Your Garmin does not record which discipline you dived, so every session arrives " +
-        "as CWT. Change it here, or in the Freediver App afterwards.",
-    }),
-  );
+  pick.append(element("p", { className: "why", textContent: pickerWhy(item) }));
 
-  for (const discipline of DEPTH_DISCIPLINES) {
-    const meta = DISCIPLINE_LABELS[discipline];
+  // A pool session offers the pool disciplines and a dive the depth ones: the server
+  // refuses a discipline outside the upload's own set.
+  const pool = item.kind === "pool";
+  const choices = pool ? POOL_DISCIPLINES : DEPTH_DISCIPLINES;
+  const labels = pool ? POOL_DISCIPLINE_LABELS : DISCIPLINE_LABELS;
+  for (const discipline of choices) {
+    const meta = labels[discipline];
     const row = element("button", {
       type: "button",
       className: item.discipline === discipline ? "pr on" : "pr",
@@ -585,11 +681,18 @@ function disciplinePicker(item, batch) {
     pick.append(row);
   }
 
-  const count = itemsInOrder(batch).filter(itemIsRetaggable).length;
+  // Nothing to apply until this row has a discipline of its own.
+  if (!item.discipline) return pick;
+
+  const count = itemsInOrder(batch).filter(
+    (other) => itemIsRetaggable(other) && (other.kind ?? "depth") === (item.kind ?? "depth"),
+  ).length;
   const applyAll = element("button", { type: "button", className: "ap" });
   applyAll.append(
     element("span", { className: "cb" }, [icon("check")]),
-    document.createTextNode(`Apply to all ${count} session${count === 1 ? "" : "s"}`),
+    document.createTextNode(
+      `Apply to all ${count} ${pool ? "pool " : ""}session${count === 1 ? "" : "s"}`,
+    ),
   );
   applyAll.addEventListener("click", async () => {
     clearError();
@@ -617,6 +720,8 @@ function disciplinePicker(item, batch) {
 function renderDiscovery(state) {
   const items = itemsInOrder(state.batch);
   const kept = items.filter((item) => item.selected);
+  // The one question that does block: a pool session the server could not file anywhere.
+  const unasked = kept.filter(needsDiscipline);
 
   const list = element("div", { className: "slist tall", id: "discovery-list" });
   for (const item of items) {
@@ -647,7 +752,7 @@ function renderDiscovery(state) {
   const upload = button(`Upload ${kept.length} session${kept.length === 1 ? "" : "s"}`, {
     variant: "pri",
     glyph: "up",
-    disabled: kept.length === 0,
+    disabled: kept.length === 0 || unasked.length > 0,
     onPress: () => send("START_UPLOAD"),
   });
 
@@ -669,7 +774,9 @@ function renderDiscovery(state) {
         element("p", {
           className: "tiny",
           textContent:
-            "Only Garmin “Apnea Diving” activities are imported — pool and scuba sessions are left alone.",
+            state.batch.source === "app"
+              ? "Pool sessions recorded with the Freediver watch app. Garmin dives and everything else are left alone."
+              : "Only Garmin “Apnea Diving” activities — scuba and pool sessions are left alone.",
         }),
       ],
       "tight",
@@ -696,7 +803,16 @@ function renderDiscovery(state) {
                 document.createTextNode("Tick at least one session to enable upload."),
               ]),
             ]
-          : []),
+          : unasked.length > 0
+            ? [
+                element("div", { className: "reason" }, [
+                  icon("alert"),
+                  document.createTextNode(
+                    `Pick a discipline for ${unasked.length} pool session${unasked.length === 1 ? "" : "s"} — press “Pick” on the row.`,
+                  ),
+                ]),
+              ]
+            : []),
         upload,
         button("Discard batch", { variant: "ghost", small: true, onPress: () => send("RESET") }),
       ],
@@ -948,6 +1064,7 @@ function renderFinished(state) {
  * that must not be retried blindly.
  */
 function reviewCard(item) {
+  if (item.kind === "pool") return poolReviewCard(item);
   const card = element("div", { className: "qcard" });
   card.append(
     element("div", {}, [
@@ -1035,6 +1152,68 @@ function reviewCard(item) {
   return card;
 }
 
+/**
+ * A Freediver app session the server kept but could not file: neither the file nor a plan
+ * said which discipline it was. The answer re-sends the session with it.
+ */
+function poolReviewCard(item) {
+  const card = element("div", { className: "qcard" });
+  card.append(
+    element("div", {}, [
+      element("div", { className: "qt", textContent: item.name || "Pool session" }),
+      element("div", {
+        className: "qm",
+        textContent: [item.localDate ?? null, wallTimeOf(item.startedAtLocal)]
+          .filter(Boolean)
+          .join(" · "),
+      }),
+    ]),
+  );
+
+  // Lives only in the DOM until Upload is pressed, like the workout picker above.
+  const picker = element("select", { id: `discipline-${item.activityId}`, className: "sel" });
+  for (const discipline of POOL_DISCIPLINES) {
+    const meta = POOL_DISCIPLINE_LABELS[discipline];
+    picker.append(
+      element("option", {
+        value: discipline,
+        textContent: `${meta.code} — ${meta.name}`,
+        selected: (item.discipline ?? DEFAULT_POOL_DISCIPLINE) === discipline,
+      }),
+    );
+  }
+  card.append(
+    picker,
+    element("p", {
+      className: "tiny",
+      textContent: item.error ?? "Pick the discipline you trained in this pool session.",
+    }),
+  );
+
+  card.append(
+    element("div", { className: "row" }, [
+      button("Upload", {
+        variant: "pri",
+        small: true,
+        glyph: "up",
+        onPress: () =>
+          send("RESOLVE_REVIEW", {
+            activityId: item.activityId,
+            action: "pool",
+            discipline: picker.value,
+          }),
+      }),
+      button("Skip", {
+        variant: "ghost",
+        small: true,
+        className: "w",
+        onPress: () => send("RESOLVE_REVIEW", { activityId: item.activityId, action: "skip" }),
+      }),
+    ]),
+  );
+  return card;
+}
+
 function itemList(items, tall = false) {
   const list = element("div", {
     className: tall ? "slist tall" : "slist",
@@ -1063,7 +1242,8 @@ function stateLabel(item) {
     case ITEM_STATE.discovered:
       return item.selected ? "queued" : "skipped";
     case ITEM_STATE.skipped:
-      return "skipped";
+      // The run downloaded it and the file was not the Freediver app's: nothing went up.
+      return item.kind === "pool" && item.error ? "not from the app" : "skipped";
     case ITEM_STATE.fetching:
       return "downloading";
     case ITEM_STATE.importing:

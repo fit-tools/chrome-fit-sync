@@ -162,11 +162,22 @@ export const freediverProvider = {
      * is not a failure — the thrown error's `details` carries the existing `uploadId`
      * (and `workoutId`, when it is already associated), which is the documented way to
      * recover an upload whose id we lost.
+     *
+     * `options` associates on the fly (dive-import v17/v19), which is how Freediver app
+     * sessions go up: `{ createWorkout: true, createWorkoutKind: "pool", discipline? }`. The
+     * server then answers 201, or 202 with `associationPending` when the association was
+     * queued; with no discipline to resolve it answers 400 with
+     * `details.reason: "discipline_required"` and keeps the upload.
      */
-    async importFit(cred, blob, fileName) {
+    async importFit(cred, blob, fileName, options = {}) {
       const form = new FormData();
       form.append("file", blob, fileName);
-      const payload = await call("/dives/import", {
+      const query = new URLSearchParams();
+      if (options.createWorkout) query.set("createWorkout", "true");
+      if (options.createWorkoutKind) query.set("createWorkoutKind", options.createWorkoutKind);
+      if (options.discipline) query.set("discipline", options.discipline);
+      const search = query.toString();
+      const payload = await call(`/dives/import${search ? `?${search}` : ""}`, {
         method: "POST",
         apiKey: cred.apiKey,
         body: form,

@@ -24,7 +24,9 @@ import {
   rememberCreatedWorkout,
   remove,
   renewRun,
+  searchSourceOf,
   setDiscipline,
+  syncedThroughKey,
   updateItem,
   write,
   readAll,
@@ -52,6 +54,14 @@ import {
   windowQueryEnd,
 } from "./lib/fit-import-logic.js";
 import { LANGUAGES, autoWorkoutName, resolveLanguage } from "./lib/workout-name.js";
+import { isFreediverAppFit } from "./lib/freediver-app-fit.js";
+import {
+  POOL_DISCIPLINES,
+  appHintsFrom,
+  initialPoolTag,
+  isDisciplineRequired,
+  poolImportOptions,
+} from "./lib/pool-session.js";
 import { PROVIDERS, getProvider } from "./providers/provider.js";
 import { ensureTab, fetchFit, listDives, parseGarminUtc } from "./sources/garmin.js";
 
@@ -186,7 +196,7 @@ async function pollPairingLoop() {
  * Build a batch from the user's Garmin dive activities. Nothing is uploaded here — the
  * user reviews the list, discards rows, and picks a discipline first.
  */
-async function discover({ mode, from, to }) {
+async function discover({ mode, source, from, to }) {
   // Refuse while a run is genuinely in flight: a new search wipes the batch the run is
   // writing into, leaving it patching items that no longer exist. A phase left at
   // `uploading` by a worker that no longer exists must not block searching forever, though,
@@ -218,7 +228,12 @@ async function discover({ mode, from, to }) {
   try {
     const timezone = await refreshTimezone(provider, connection);
     const tabId = await ensureTab();
-    const { dives, scanned, reachedPageLimit, undated } = await listDives({ tabId, from, to });
+    const { dives, scanned, reachedPageLimit, undated } = await listDives({
+      tabId,
+      from,
+      to,
+      source,
+    });
 
     // Every dive the window holds is kept. The one way this list can still be incomplete is
     // the activity walk running out of pages, which is recorded and shown — a truncated list
@@ -228,18 +243,27 @@ async function discover({ mode, from, to }) {
     const order = [];
     for (const dive of dives) {
       order.push(dive.activityId);
+      const pool = dive.kind === "pool";
+      // A Freediver app session: its discipline and planned workout as Garmin's detail
+      // shows them. The server reads both from the file; this is only what to display, and
+      // whether to ask for a discipline before the upload.
+      const hints = pool ? appHintsFrom(dive.measurements) : null;
+      const poolTag = pool ? initialPoolTag(hints) : null;
       items[dive.activityId] = {
         activityId: dive.activityId,
         name: dive.name,
         typeKey: dive.typeKey,
+        kind: pool ? "pool" : "depth",
+        planned: hints?.planned ?? false,
         startedAtGMT: dive.startedAtGMT ?? null,
         startedAtLocal: dive.startedAtLocal ?? null,
         localDate: dive.startedAt ? localDateOf(dive.startedAt, timezone) : null,
         selected: true,
-        // Every session arrives tagged, so an upload is never blocked on a question. CWT is
-        // the overwhelmingly common depth discipline and the row says so plainly, which is a
-        // better starting point than an empty picker the user has to decode.
-        discipline: DEFAULT_DISCIPLINE,
+        // Every session arrives tagged, so an upload is never blocked on a question: CWTB for
+        // a dive, and for a pool session what the app recorded, else the plan, else DYNB. The
+        // row says so plainly, which is a better starting point than an empty picker.
+        discipline: pool ? poolTag.discipline : DEFAULT_DISCIPLINE,
+        disciplineSource: pool ? poolTag.disciplineSource : null,
         state: ITEM_STATE.discovered,
         uploadId: null,
         workoutUuid: null,
@@ -262,6 +286,8 @@ async function discover({ mode, from, to }) {
       id: `${Date.now()}`,
       createdAt: Date.now(),
       mode,
+      // Which marker a complete window may move — see advanceSyncedThrough.
+      source,
       from: from ?? null,
       to: to ?? null,
       order,
@@ -590,8 +616,11 @@ async function retryFailed() {
  * to say so made it impossible to backfill across a quiet stretch of history.
  */
 async function advanceSyncedThrough(batch) {
-  const next = nextSyncedThrough(await read(KEYS.syncedThrough), batch);
-  if (next) await write(KEYS.syncedThrough, next);
+  // Each source has its own marker: a window searched for one source was never searched for
+  // the other. A batch from before sources existed was a dive search.
+  const key = syncedThroughKey(batch.source);
+  const next = nextSyncedThrough(await read(key), batch);
+  if (next) await write(key, next);
   return next;
 }
 
@@ -647,11 +676,13 @@ async function drainRun({ timeoutMs = 15_000, pollMs = 250 } = {}) {
  * other is about correctness, and belongs next to the fetch it guards.
  */
 function needsDownload(item) {
-  return !item.uploadId;
+  // A pool session is associated in the same request that uploads it, so a retry always
+  // re-sends the bytes — the server resumes a stored, unassociated upload from them.
+  return item.kind === "pool" || !item.uploadId;
 }
 
 async function downloadFit(context, item) {
-  if (item.uploadId) return null;
+  if (!needsDownload(item)) return null;
 
   await updateItem(item.activityId, { state: ITEM_STATE.fetching, error: null });
   const fit = await fetchFit({ tabId: context.tabId, activityId: item.activityId });
@@ -662,7 +693,7 @@ async function downloadFit(context, item) {
       state: ITEM_STATE.failed,
       error:
         preflight.reason === "too_large"
-          ? "The FIT file is larger than 8 MB"
+          ? "The FIT file is larger than 30 MB"
           : "Garmin did not return a valid FIT file",
     });
     return null;
@@ -671,6 +702,8 @@ async function downloadFit(context, item) {
 }
 
 async function processItem(context, item, fit) {
+  if (item.kind === "pool") return processPoolItem(context, item, fit);
+
   // `item` is the snapshot taken when the run started, before anything was known about the
   // FIT. Depth and dive count arrive with the import and are written to storage — so every
   // write goes through `apply`, which keeps this local copy in step with what was stored.
@@ -777,6 +810,84 @@ async function processItem(context, item, fit) {
   } catch (error) {
     // A dead key fails every remaining dive identically, so stop the run rather than
     // stamping the same message onto a hundred rows.
+    if (error instanceof ProviderError && error.status === 401) throw error;
+
+    await updateItem(item.activityId, {
+      state: ITEM_STATE.failed,
+      error: String(error?.message ?? error),
+    });
+  }
+}
+
+/**
+ * One Freediver app session: check the bytes, then upload and associate in one request.
+ *
+ * Nothing of the depth path applies. The server picks the target — the planned workout the
+ * file names when the athlete owns it, else a new pool workout keyed by the upload id — and
+ * reads the discipline from the file, the plan, or the one the user picked here
+ * (dive-import, *Associate on the fly*). A retry converges on the same workout.
+ */
+async function processPoolItem(context, item, fit) {
+  try {
+    // No FIT means the download already failed and said so.
+    if (!fit) return;
+
+    // The detail's Connect IQ data made this a candidate; only the file can make it an app
+    // session. Anything else stays in Garmin — it was never the user's freediving.
+    if (!isFreediverAppFit(fit.bytes)) {
+      return void (await updateItem(item.activityId, {
+        state: ITEM_STATE.skipped,
+        error: "Not a Freediver app session — it was not uploaded",
+      }));
+    }
+
+    await updateItem(item.activityId, { state: ITEM_STATE.importing, error: null });
+    let result;
+    try {
+      result = await context.provider.api.importFit(
+        context.connection,
+        new Blob([fit.bytes], { type: "application/octet-stream" }),
+        fit.fileName,
+        poolImportOptions(item),
+      );
+    } catch (error) {
+      if (error instanceof ProviderError && error.status === 409) {
+        // With createWorkout an unassociated duplicate resumes instead of answering 409, so a
+        // 409 here is an upload already on a workout: done, wherever it is.
+        const details = error.details ?? {};
+        return void (await updateItem(item.activityId, {
+          state: ITEM_STATE.done,
+          duplicate: true,
+          uploadId: details.uploadId ?? null,
+          workoutUuid: details.workoutId ?? null,
+          diveCount: details.diveCount ?? null,
+          error: null,
+        }));
+      }
+      if (isDisciplineRequired(error)) {
+        // Stored but not linked: neither the file nor a plan said what was trained. The
+        // review card asks, and its answer re-sends the bytes with the discipline.
+        return void (await updateItem(item.activityId, {
+          state: ITEM_STATE.needsReview,
+          uploadId: error.details?.uploadId ?? null,
+          error: "Pick a discipline for this session",
+        }));
+      }
+      throw error;
+    }
+
+    await updateItem(item.activityId, {
+      state: ITEM_STATE.done,
+      uploadId: result?.uploadId ?? null,
+      workoutUuid: result?.workoutUUID ?? null,
+      diveCount: result?.diveCount ?? null,
+      discipline: item.discipline ?? result?.discipline ?? null,
+      // 202: the laps, heart rate and sensor data land shortly after, server-side.
+      associationPending: Boolean(result?.associationPending),
+      error: null,
+    });
+  } catch (error) {
+    // Same rule as the depth path: a dead key fails everything, so it stops the run.
     if (error instanceof ProviderError && error.status === 401) throw error;
 
     await updateItem(item.activityId, {
@@ -939,15 +1050,29 @@ async function attach(context, item, workoutUuid, dominantDiscipline) {
 
 /**
  * Resolve one row the run handed back.
- * @param action "attach" (to `workoutUuid`), "create" (a new workout), or "skip".
+ * @param action "attach" (to `workoutUuid`), "create" (a new workout), "skip", or "pool"
+ *   (a Freediver app session, re-sent with the pool `discipline` the user picked).
  */
-async function resolveReview({ activityId, action, workoutUuid }) {
+async function resolveReview({ activityId, action, workoutUuid, discipline }) {
   const batch = await read(KEYS.batch);
   const item = batch?.items?.[activityId];
   if (!item) throw new Error("That dive is no longer in the list");
 
   if (action === "skip") {
     return updateItem(activityId, { state: ITEM_STATE.skipped, error: null });
+  }
+  if (action === "pool") {
+    if (item.kind !== "pool") throw new Error("That session is not a Freediver app session");
+    if (!POOL_DISCIPLINES.includes(discipline)) throw new Error("Pick a pool discipline");
+    // Back in the queue with the answer. The upload is stored but unassociated, and the
+    // import resumes it from the same bytes — so this is a retry, not a second upload.
+    await updateItem(activityId, {
+      discipline,
+      disciplineSource: "user",
+      state: ITEM_STATE.discovered,
+      error: null,
+    });
+    return startUpload({ resume: true });
   }
   if (!item.uploadId) throw new Error("That dive was never uploaded");
 
@@ -1003,10 +1128,10 @@ function atUtcMidnight(date) {
  *                synced yet it falls back to the configured history start rather than
  *                walking the whole account.
  */
-async function windowForMode({ mode, from, to }) {
+async function windowForMode({ mode, source, from, to }) {
   if (mode === "since") return { from: atUtcMidnight(from), to: undefined };
   if (mode === "lastSync") {
-    const syncedThrough = await read(KEYS.syncedThrough);
+    const syncedThrough = await read(syncedThroughKey(source));
     return {
       from: syncedThrough ?? atUtcMidnight(config.sync.historyStart),
       to: undefined,
@@ -1070,6 +1195,7 @@ async function clearAccountState() {
     KEYS.run,
     KEYS.runCreatedWorkoutIds,
     KEYS.syncedThrough,
+    KEYS.syncedThroughApp,
   ]);
 }
 
@@ -1248,7 +1374,15 @@ const handlers = {
   },
   DISCOVER: async (message) => {
     const mode = message.mode ?? "range";
-    return discover({ mode, ...(await windowForMode({ ...message, mode })) });
+    // The popup sends what its toggle shows; the stored preference covers anything that
+    // does not (an older popup, a resumed message).
+    const source = searchSourceOf(message.source ?? (await read(KEYS.searchSource)));
+    return discover({ mode, source, ...(await windowForMode({ ...message, mode, source })) });
+  },
+  SET_SEARCH_SOURCE: async (message) => {
+    const source = searchSourceOf(message.source);
+    await write(KEYS.searchSource, source);
+    return source;
   },
   SET_SELECTION: async (message) =>
     updateItem(message.activityId, { selected: message.selected }),

@@ -12,8 +12,8 @@
  * shows.
  *
  * Content scripts cannot import ES modules. Values shared with config.js therefore
- * either travel on the message (page size, page cap, the freedive type allowlist) or
- * are duplicated below with a test pinning the copy to its original.
+ * either travel on the message (page size, page cap, the type allowlists) or are
+ * duplicated below with a test pinning the copy to its original.
  */
 
 const GARMIN_ORIGIN = "https://connect.garmin.com";
@@ -113,6 +113,53 @@ function isDiveActivity(activity, typeKeys) {
 }
 
 /**
+ * Whether an activity's detail carries Connect IQ developer fields.
+ *
+ * Mirrored from lib/activity-type.js (`hasConnectIqData`), the canonical and tested copy.
+ */
+function hasConnectIqData(measurements) {
+  return Array.isArray(measurements) && measurements.length > 0;
+}
+
+/**
+ * The Connect IQ fields Garmin shows for one activity, or null when it has none.
+ *
+ * The activity list does not carry them; only the detail does. A JSON read, where checking
+ * the FIT instead would mean downloading every "other" activity — strength sessions and
+ * all — and a Freediver session's file runs to megabytes.
+ */
+async function connectIqMeasurements(activityId) {
+  const { response } = await garminFetch(`${GARMIN_API}/activity-service/activity/${activityId}`);
+  if (!response.ok) {
+    throw new Error(
+      `Garmin activity details failed (${response.status}). ` +
+        (response.status === 401
+          ? "Open connect.garmin.com and sign in, then try again."
+          : "Reload the Garmin Connect tab and try again."),
+    );
+  }
+  const detail = await response.json();
+  return detail?.connectIQMeasurements ?? null;
+}
+
+/** Runs `fn` over `items` with at most `limit` in flight, keeping the input order. */
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]);
+    }
+  });
+  await Promise.all(lanes);
+  return results;
+}
+
+/** How many activity details are read at once while checking app candidates. */
+const DETAIL_CONCURRENCY = 4;
+
+/**
  * Walks the activity list newest-first and returns the dive activities inside a window.
  *
  * Garmin's list is ordered newest first with no date filter, so a window is reached by
@@ -120,11 +167,16 @@ function isDiveActivity(activity, typeKeys) {
  * an old window therefore costs a walk over everything more recent than it — which is why
  * running out of pages has to be reported rather than passed off as the end of the list.
  *
+ * Two kinds come back. `depth`: a Garmin freedive (`typeKeys`). `pool`: an activity of one
+ * of `appTypeKeys` whose detail carries Connect IQ data — a Freediver Garmin app session as
+ * far as can be told without its file. The run downloads it and checks the bytes before
+ * anything is uploaded (lib/pool-session.js).
+ *
  * @param {{ from?: string, to?: string, pageSize: number, maxPages: number,
- *   typeKeys: string[] }} options `from` and `to` are ISO instants; the window is half-open,
- *   `[from, to)`. `typeKeys` is the freedive allowlist, sent by the background script.
+ *   typeKeys: string[], appTypeKeys: string[] }} options `from` and `to` are ISO instants;
+ *   the window is half-open, `[from, to)`. Both type lists are sent by the background script.
  */
-async function listDiveActivities({ from, to, pageSize, maxPages, typeKeys }) {
+async function listDiveActivities({ from, to, pageSize, maxPages, typeKeys, appTypeKeys }) {
   const fromMs = from ? Date.parse(from) : null;
   const toMs = to ? Date.parse(to) : null;
   const dives = [];
@@ -157,6 +209,8 @@ async function listDiveActivities({ from, to, pageSize, maxPages, typeKeys }) {
     scanned += batch.length;
 
     let reachedCutoff = false;
+    // In list order, so the page's rows come back newest first whatever the detail reads cost.
+    const taken = [];
     for (const activity of batch) {
       const startedAtGMT = activity.startTimeGMT ?? null;
       const startedMs = parseGarminUtc(startedAtGMT);
@@ -172,13 +226,34 @@ async function listDiveActivities({ from, to, pageSize, maxPages, typeKeys }) {
         continue;
       }
 
-      if (!isDiveActivity(activity, typeKeys)) continue;
+      if (isDiveActivity(activity, typeKeys)) taken.push({ activity, kind: "depth" });
+      else if (isDiveActivity(activity, appTypeKeys)) taken.push({ activity, kind: "candidate" });
+    }
+
+    const checked = await mapLimit(taken, DETAIL_CONCURRENCY, async (entry) => {
+      if (entry.kind === "depth") return { ...entry, measurements: null };
+      const measurements = await connectIqMeasurements(entry.activity.activityId);
+      return hasConnectIqData(measurements) ? { ...entry, kind: "pool", measurements } : null;
+    });
+
+    for (const entry of checked) {
+      if (!entry) continue;
+      const { activity, kind, measurements } = entry;
       dives.push({
         activityId: String(activity.activityId),
         name: activity.activityName ?? null,
         typeKey: activity.activityType?.typeKey ?? null,
+        kind,
+        // Only the two session fields the popup reads (discipline, planned workout); the rest
+        // of the app's measurements stay in Garmin.
+        measurements:
+          kind === "pool"
+            ? measurements
+                .filter((m) => m?.developerFieldNumber === 20 || m?.developerFieldNumber === 21)
+                .map((m) => ({ developerFieldNumber: m.developerFieldNumber, value: m.value }))
+            : null,
         /** UTC instant, but written without a zone marker — see parseGarminUtc. */
-        startedAtGMT,
+        startedAtGMT: activity.startTimeGMT ?? null,
         /** The dive computer's wall clock. Display only; never parsed as an instant. */
         startedAtLocal: activity.startTimeLocal ?? null,
       });
@@ -321,6 +396,7 @@ const handlers = {
       pageSize: message.pageSize ?? 50,
       maxPages: message.maxPages ?? 60,
       typeKeys: message.typeKeys ?? ["apnea_diving"],
+      appTypeKeys: message.appTypeKeys ?? [],
     }),
   FETCH_FIT: (message) => fetchActivityFit(message.activityId),
 };

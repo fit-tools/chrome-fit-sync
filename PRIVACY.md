@@ -1,6 +1,6 @@
 # Fit Sync — Privacy Policy
 
-**Effective date:** 25 July 2026
+**Effective date:** 13 December 2026
 **Extension:** Fit Sync (Chrome/Chromium browser extension)
 **Contact:** [GitHub issues](https://github.com/fit-tools/chrome-fit-sync/issues)
 
@@ -15,8 +15,14 @@ your Garmin username or password. When you press "Find dives", it uses the sessi
 already signed into in your browser to:
 
 - read the list of your dive activities — activity id, name, activity type, and start time;
+- for each activity Garmin lists as "Other", read that activity's details to see whether it
+  carries data from a Connect IQ app — the sign of a session recorded with the Freediver
+  watch app. Of those details it keeps only the discipline and the planned-workout
+  identifier the app recorded, to show you before upload; the rest is not stored;
 - download the original FIT file of each activity you choose to sync, using the same export
-  path as Garmin Connect's own "Export Original" button.
+  path as Garmin Connect's own "Export Original" button. The file of an "Other" activity is
+  checked on your computer and is uploaded only if the Freediver app wrote it — any other
+  file is discarded without leaving your computer.
 
 **It sends those FIT files only to the service you connected.** Nothing else is uploaded,
 and nothing is uploaded until you have reviewed the list of activities and pressed the
@@ -35,10 +41,10 @@ Fit Sync stores the following in your browser's local extension storage
 | The API key issued by the service you connected, and which of that service's environments issued it | To upload on your behalf |
 | A pairing code and approval link, while you are connecting | To complete the pairing; discarded as soon as it succeeds or expires |
 | Your athlete profile's time zone, read from that service | To match each dive to the right calendar day |
-| The current batch: activity ids, names, types, dates, per-activity status, and the upload and workout identifiers returned by the service | So the sync can resume if the browser closes mid-run, and so the same dive is not uploaded twice |
+| The current batch: activity ids, names, types, dates, per-activity status, the discipline and planned-workout identifier of Freediver app sessions, and the upload and workout identifiers returned by the service | So the sync can resume if the browser closes mid-run, and so the same dive is not uploaded twice |
 | The identifiers of workouts created during the current sync | So a second dive on the same day is not attached to the first dive's workout |
-| How far back your dives have been synced | So "New dives only" knows where to start |
-| Your chosen language for workout names | A preference; it is kept when you disconnect |
+| How far back your dives, and separately your Freediver app sessions, have been synced | So "New dives" knows where to start |
+| Your chosen language for workout names, and whether searches look for Garmin dives or Freediver app sessions | Preferences; they are kept when you disconnect |
 
 Fit Sync authenticates to Garmin with the session cookies your browser already holds, plus
 the CSRF token Garmin publishes in the page itself (`<meta name="csrf-token">`). If that tag

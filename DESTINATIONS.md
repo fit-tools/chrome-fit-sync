@@ -37,7 +37,7 @@ export const yourProvider = {
     async getProfile(cred)                              { /* → { timezone } */ },
     async listCandidateWorkouts(cred, startISO, endISO) { /* → [workout] */ },
     async createWorkout(cred, scheduledAtISO, name)     { /* → uuid */ },
-    async importFit(cred, blob, fileName)               { /* → { uploadId, … } */ },
+    async importFit(cred, blob, fileName, options)      { /* → { uploadId, … } */ },
     async associate(cred, uploadId, workoutUuid, discipline) { /* → void */ },
   },
 };
@@ -84,7 +84,10 @@ loop re-filters to the exact local day with `candidateWorkouts()` in
 
 **`createWorkout`** → the new workout's id, as a string.
 
-**`importFit`** → `{ uploadId, diveCount, startedAt, deepestDepthM }`. Only `uploadId` is
+**`importFit`** → `{ uploadId, diveCount, startedAt, deepestDepthM }`. `options` is only
+sent for Freediver app (pool) sessions: `{ createWorkout: true, createWorkoutKind: "pool",
+discipline? }` — upload and file it in one call; a destination without pool sessions can
+ignore it, as those rows are only found for freediver.club's own watch app. Only `uploadId` is
 load-bearing; the rest is shown in the popup and may be `null`. The FIT arrives as a `Blob`
 — note that the `file` field name and any size cap live inside your provider, not in the
 run loop.

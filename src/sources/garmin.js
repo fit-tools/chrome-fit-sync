@@ -8,6 +8,7 @@
  */
 
 import { config } from "../config.js";
+import { searchTypeKeys } from "../lib/activity-type.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -114,29 +115,34 @@ export function parseGarminUtc(value) {
 }
 
 /**
- * The user's dive activities inside a window, newest first.
+ * The user's dive activities inside a window, newest first: Garmin freedives (`kind: "depth"`)
+ * and likely Freediver app sessions (`kind: "pool"`, with their `measurements`).
  *
- * @param {{ tabId: number, from?: string, to?: string }} options ISO instants; the window
- *   is half-open, `[from, to)`.
+ * @param {{ tabId: number, from?: string, to?: string, source?: string }} options ISO
+ *   instants; the window is half-open, `[from, to)`. `source`: "dives" (Garmin freedives,
+ *   the default) or "app" (Freediver app sessions) — see `searchTypeKeys`.
  * @returns {Promise<{ dives: object[], scanned: number, reachedPageLimit: boolean,
  *   undated: number }>} Both of the last two mean the list is not the whole window, and the
  *   caller must say so: `reachedPageLimit` that the walk ran out of pages before reaching
  *   `from`, and `undated` that Garmin listed dives with no start time, which cannot be
  *   placed in a window at all.
  */
-export async function listDives({ tabId, from, to }) {
+export async function listDives({ tabId, from, to, source }) {
   const result = await ask(tabId, {
     type: "LIST_DIVES",
     from: from || undefined,
     to: to || undefined,
     pageSize: config.garmin.pageSize,
     maxPages: config.garmin.maxPages,
-    typeKeys: config.garmin.diveTypeKeys,
+    ...searchTypeKeys(source, config.garmin),
   });
   return {
     ...result,
     dives: result.dives.map((dive) => ({
       ...dive,
+      // A content script from before pool sessions existed sends no kind; everything it
+      // listed was a Garmin freedive.
+      kind: dive.kind === "pool" ? "pool" : "depth",
       startedAt: parseGarminUtc(dive.startedAtGMT ?? dive.startedAt),
     })),
   };

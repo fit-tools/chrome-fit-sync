@@ -16,7 +16,9 @@ const {
   patchRun,
   read,
   rememberCreatedWorkout,
+  searchSourceOf,
   setDiscipline,
+  syncedThroughKey,
   updateItem,
   write,
 } = await import("../src/lib/storage.js");
@@ -237,4 +239,52 @@ test("write and read round-trip through the stub", async () => {
   assert.equal(await read(KEYS.syncedThrough), "2024-05-01T00:00:00.000Z");
   assert.equal(await read(KEYS.profile), null);
   assert.equal(await read(KEYS.profile, "fallback"), "fallback");
+});
+
+test("apply to all stays within the session's kind", async () => {
+  const store = installChromeStub({
+    [KEYS.batch]: batchWith({
+      dive: { activityId: "dive", state: "discovered", discipline: "constant_weight" },
+      legacy: { activityId: "legacy", state: "discovered", discipline: "constant_weight" },
+      pool1: { activityId: "pool1", kind: "pool", state: "discovered", discipline: null },
+      pool2: { activityId: "pool2", kind: "pool", state: "discovered", discipline: "dynamic_apnea", disciplineSource: "file" },
+      sent: { activityId: "sent", kind: "pool", state: "done", discipline: "dynamic_apnea" },
+    }),
+  });
+
+  await setDiscipline({ discipline: "static_apnea", applyToAll: true });
+  let items = store.peek(KEYS.batch).items;
+  assert.equal(items.pool1.discipline, "static_apnea");
+  assert.equal(items.pool1.disciplineSource, "user");
+  assert.equal(items.pool2.discipline, "static_apnea");
+  assert.equal(items.sent.discipline, "dynamic_apnea", "an uploaded session is never retagged");
+  assert.equal(items.dive.discipline, "constant_weight", "a pool discipline never lands on a dive");
+  assert.equal(items.legacy.discipline, "constant_weight", "a row with no kind is a dive");
+
+  await setDiscipline({ discipline: "free_immersion", applyToAll: true });
+  items = store.peek(KEYS.batch).items;
+  assert.equal(items.dive.discipline, "free_immersion");
+  assert.equal(items.legacy.discipline, "free_immersion");
+  assert.equal(items.pool1.discipline, "static_apnea", "a depth discipline never lands on a pool session");
+});
+
+test("a single pick refuses a discipline of the other kind", async () => {
+  const store = installChromeStub({
+    [KEYS.batch]: batchWith({
+      pool: { activityId: "pool", kind: "pool", state: "discovered", discipline: null },
+    }),
+  });
+  await setDiscipline({ activityId: "pool", discipline: "constant_weight" });
+  assert.equal(store.peek(KEYS.batch).items.pool.discipline, null);
+});
+
+test("each search source keeps its own synced-through marker", () => {
+  assert.equal(syncedThroughKey("dives"), KEYS.syncedThrough);
+  assert.equal(syncedThroughKey("app"), KEYS.syncedThroughApp);
+  // A batch from before sources existed was a dive search.
+  assert.equal(syncedThroughKey(undefined), KEYS.syncedThrough);
+  assert.notEqual(KEYS.syncedThrough, KEYS.syncedThroughApp);
+  assert.equal(searchSourceOf("app"), "app");
+  assert.equal(searchSourceOf("anything"), "dives");
+  assert.equal(searchSourceOf(null), "dives");
 });

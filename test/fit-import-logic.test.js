@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  MAX_FIT_BYTES,
   associationDiscipline,
   candidateWorkouts,
   depthDisciplineOf,
@@ -33,10 +34,17 @@ test("validateFitPreflight checks the magic at offset 8", () => {
 });
 
 test("validateFitPreflight reports size before content", () => {
-  // A 9 MB file with a broken header is rejected for being too large: the size is the thing
-  // the user can act on, and the header may simply be the tail of a truncated read.
-  const oversize = validateFitPreflight(9 * 1024 * 1024, fitHeader("XXXX"));
+  // An oversized file with a broken header is rejected for being too large: the size is the
+  // thing the user can act on, and the header may simply be the tail of a truncated read.
+  const oversize = validateFitPreflight(MAX_FIT_BYTES + 1, fitHeader("XXXX"));
   assert.equal(oversize.reason, "too_large");
+});
+
+test("the size limit is the API's 30 MiB, not the old 8", () => {
+  // A real 45-minute Freediver app session measured 7.8 MB; the old 8 MiB cap would have
+  // refused anything a little longer before the server ever saw it.
+  assert.equal(MAX_FIT_BYTES, 30 * 1024 * 1024);
+  assert.equal(validateFitPreflight(9 * 1024 * 1024, fitHeader()).valid, true);
 });
 
 test("depthDisciplineOf keeps depth disciplines and drops everything else", () => {

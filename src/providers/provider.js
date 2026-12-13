@@ -18,8 +18,11 @@
  *   api.listCandidateWorkouts(cred, startISO, endISO) -> [{ uuid, name, scheduled_at,
  *                                                           dominant_discipline }]
  *   api.createWorkout(cred, scheduledAtISO, name)   -> uuid
- *   api.importFit(cred, blob, fileName)             -> { uploadId, diveCount, startedAt,
- *                                                        deepestDepthM }
+ *   api.importFit(cred, blob, fileName, options?)   -> { uploadId, kind, diveCount,
+ *                                                        startedAt, deepestDepthM,
+ *                                                        workoutUUID, associationPending }
+ *                     options: { createWorkout, createWorkoutKind, discipline } — the
+ *                     on-the-fly association Freediver app (pool) sessions use
  *   api.associate(cred, uploadId, workoutUuid, discipline) -> void
  *
  * `cred` is the stored `connection` object. Every api method throws `ProviderError` on a

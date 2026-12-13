@@ -11,8 +11,12 @@
  * Deliberately omitted here (UI-only in the planner): `FIT_ACCEPT`, `disciplineCodeKey`.
  */
 
-/** 8 MiB — the max FIT upload, enforced locally before upload (server stays authoritative). */
-export const MAX_FIT_BYTES = 8 * 1024 * 1024;
+/**
+ * 30 MiB — the max FIT upload, enforced locally before upload (server stays authoritative).
+ * The API raised it from 8 MiB (dive-import v34): a Freediver app session with native IMU is
+ * about 10 MB an hour, and a real 45-minute one measured 7.8 MB.
+ */
+export const MAX_FIT_BYTES = 30 * 1024 * 1024;
 
 /** Bytes of the FIT header needed for the local signature check (`.FIT` at offset 8). */
 export const FIT_HEADER_BYTES = 12;
@@ -31,11 +35,11 @@ export const DEPTH_DISCIPLINES = [
  * What a session is tagged with until the user says otherwise.
  *
  * A FIT file does not record the discipline, and the alternative to a default is a question
- * that has to be answered before anything can be uploaded. CWT is the common case by a wide
- * margin, every row shows its tag, and a tag can be changed here or in the destination
+ * that has to be answered before anything can be uploaded. CWTB (bifins) is the default the
+ * product chose; every row shows its tag, and a tag can be changed here or in the destination
  * afterwards — so a default is honest as long as it is visible, which it is.
  */
-export const DEFAULT_DISCIPLINE = "constant_weight";
+export const DEFAULT_DISCIPLINE = "constant_weight_with_bifins";
 
 /** Short code, full name, and the planner's hue for each discipline. */
 export const DISCIPLINE_LABELS = {
@@ -54,7 +58,7 @@ export function depthDisciplineOf(name) {
 
 /**
  * Local FIT signature/size check: at least 12 bytes, ASCII `.FIT` at byte offsets 8–11,
- * and no bigger than 8 MiB. CRC + dive detection stay authoritative on the server.
+ * and no bigger than `MAX_FIT_BYTES`. CRC + dive detection stay authoritative on the server.
  * @returns {{ valid: boolean, reason: "invalid" | "too_large" | null }}
  */
 export function validateFitPreflight(size, header) {

@@ -303,6 +303,14 @@ svg.i {
   gap: 8px;
 }
 
+/* ---------- search source toggle ---------- */
+
+.seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
 .spans {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

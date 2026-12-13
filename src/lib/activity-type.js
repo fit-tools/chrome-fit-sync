@@ -30,6 +30,50 @@
 export const DIVE_ACTIVITY_TYPE_KEYS = ["apnea_diving"];
 
 /**
+ * Garmin leaf `typeKey`s a Freediver Garmin app session can carry.
+ *
+ * The app records sport `generic`, which Connect lists as `other` — and so is most of what
+ * a watch logs that is not a named sport (strength, stretching, circuits). Unlike the dive
+ * allowlist above, this type is therefore never enough on its own: an `other` activity is a
+ * candidate only when its detail carries Connect IQ data (`hasConnectIqData`), and its FIT
+ * is uploaded only when the bytes prove it (`isFreediverAppFit`). See lib/pool-session.js.
+ */
+export const FREEDIVER_APP_TYPE_KEYS = ["other"];
+
+/** What one search looks for: Garmin's own freedives, or Freediver app sessions. */
+export const SEARCH_SOURCE = { dives: "dives", app: "app" };
+
+/**
+ * The two type lists one search sends to the content script.
+ *
+ * One source at a time, because they cost very different amounts: dives are found from the
+ * list alone, while every `other` activity costs a detail read before it can be ruled out —
+ * and on a watch that logs strength or stretching sessions, most activities are `other`.
+ * A search for dives therefore never pays for the app check.
+ *
+ * @param {string} source a `SEARCH_SOURCE` value; anything else searches dives
+ * @param {{ diveTypeKeys: string[], appTypeKeys: string[] }} keys
+ */
+export function searchTypeKeys(source, { diveTypeKeys, appTypeKeys }) {
+  return source === SEARCH_SOURCE.app
+    ? { typeKeys: [], appTypeKeys }
+    : { typeKeys: diveTypeKeys, appTypeKeys: [] };
+}
+
+/**
+ * Whether an activity's detail carries Connect IQ developer fields.
+ *
+ * The cheap pre-filter for `FREEDIVER_APP_TYPE_KEYS`: a JSON read instead of a FIT
+ * download (an app session's FIT runs to megabytes). Mirrored in content.js, which cannot
+ * import it; a test pins the copy.
+ *
+ * @param {unknown} measurements Garmin's `connectIQMeasurements`
+ */
+export function hasConnectIqData(measurements) {
+  return Array.isArray(measurements) && measurements.length > 0;
+}
+
+/**
  * Whether one Garmin activity-list entry is a freedive.
  *
  * Matches the leaf `activityType.typeKey` only. `parentTypeId` is a number in Garmin's

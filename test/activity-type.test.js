@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 
-import { DIVE_ACTIVITY_TYPE_KEYS, isDiveActivity } from "../src/lib/activity-type.js";
+import {
+  DIVE_ACTIVITY_TYPE_KEYS,
+  FREEDIVER_APP_TYPE_KEYS,
+  SEARCH_SOURCE,
+  hasConnectIqData,
+  isDiveActivity,
+  searchTypeKeys,
+} from "../src/lib/activity-type.js";
 
 const activity = (typeKey) => ({ activityId: 1, activityType: { typeKey, parentTypeId: 60 } });
 
@@ -54,4 +61,43 @@ test("the fallback inside content.js matches this list", () => {
   const match = source.match(/typeKeys:\s*message\.typeKeys\s*\?\?\s*(\[[^\]]*\])/);
   assert.ok(match, "content.js still defaults typeKeys");
   assert.deepEqual(JSON.parse(match[1].replace(/'/g, '"')), DIVE_ACTIVITY_TYPE_KEYS);
+});
+
+test("Freediver app sessions are looked for among Garmin's \"other\" activities only", () => {
+  // Measured on a real account: every app session was listed as `other`, and so were 200-odd
+  // strength and stretching sessions — which is why the type is only the first of three checks.
+  assert.deepEqual(FREEDIVER_APP_TYPE_KEYS, ["other"]);
+  assert.equal(isDiveActivity(activity("other"), FREEDIVER_APP_TYPE_KEYS), true);
+  assert.equal(isDiveActivity(activity("apnea_diving"), FREEDIVER_APP_TYPE_KEYS), false);
+});
+
+test("only an activity with Connect IQ data is an app candidate", () => {
+  assert.equal(hasConnectIqData([{ developerFieldNumber: 3, value: "2.0" }]), true);
+  for (const value of [null, undefined, [], {}, "[]"]) {
+    assert.equal(hasConnectIqData(value), false, JSON.stringify(value) ?? String(value));
+  }
+});
+
+test("the copy of hasConnectIqData inside content.js agrees with this one", () => {
+  const source = readFileSync(new URL("../src/content.js", import.meta.url), "utf8");
+  const match = source.match(/function hasConnectIqData\(measurements\) \{[\s\S]*?\n\}/);
+  assert.ok(match, "content.js still defines hasConnectIqData");
+  const mirrored = new Function(`${match[0]}; return hasConnectIqData;`)();
+  for (const value of [null, undefined, [], {}, "[]", [{}], [{ developerFieldNumber: 3 }]]) {
+    assert.equal(mirrored(value), hasConnectIqData(value), JSON.stringify(value) ?? String(value));
+  }
+});
+
+test("a search looks for one source at a time", () => {
+  const keys = { diveTypeKeys: DIVE_ACTIVITY_TYPE_KEYS, appTypeKeys: FREEDIVER_APP_TYPE_KEYS };
+  // A dive search must never pay for the per-activity detail reads the app check needs.
+  assert.deepEqual(searchTypeKeys(SEARCH_SOURCE.dives, keys), {
+    typeKeys: ["apnea_diving"],
+    appTypeKeys: [],
+  });
+  assert.deepEqual(searchTypeKeys(SEARCH_SOURCE.app, keys), {
+    typeKeys: [],
+    appTypeKeys: ["other"],
+  });
+  assert.deepEqual(searchTypeKeys(undefined, keys), searchTypeKeys("dives", keys), "dives by default");
 });

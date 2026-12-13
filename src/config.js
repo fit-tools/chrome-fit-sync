@@ -11,7 +11,7 @@
  * endpoints are for developers editing this file, and are never surfaced in the popup. A
  * user must not be able to be talked into pointing their dives at another host.
  */
-import { DIVE_ACTIVITY_TYPE_KEYS } from "./lib/activity-type.js";
+import { DIVE_ACTIVITY_TYPE_KEYS, FREEDIVER_APP_TYPE_KEYS } from "./lib/activity-type.js";
 
 const ENVIRONMENT = "production";
 
@@ -54,6 +54,11 @@ export const config = {
      * in lib/activity-type.js; change it there.
      */
     diveTypeKeys: DIVE_ACTIVITY_TYPE_KEYS,
+    /**
+     * Garmin typeKeys a Freediver Garmin app session can carry. Listed, then checked twice
+     * (Connect IQ data in the detail, then the FIT itself) — see lib/pool-session.js.
+     */
+    appTypeKeys: FREEDIVER_APP_TYPE_KEYS,
   },
 
   sync: {
@@ -67,7 +72,7 @@ export const config = {
      * still coming down from Garmin. Also bounds memory: at most this many FIT files are
      * held at a time.
      */
-    concurrency: 5,
+    concurrency: 4,
     // There is deliberately no cap on dives per run: whatever a window holds gets synced.
     // The only bound on a search is `garmin.maxPages` above, which limits how far back the
     // *activity* walk reads, and is reported when hit rather than truncating in silence.

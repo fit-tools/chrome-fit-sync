@@ -13,20 +13,28 @@
  *                          deviceName, environment, expired } — pollToken is the
  *                          poll credential; linkCode identifies the pairing on screen
  *   profile              { timezone, fetchedAt }
- *   batch                { id, createdAt, mode, from, to, coverage,
+ *   batch                { id, createdAt, mode, source, from, to, coverage,
  *                          order: [activityId], items }
- *   batch.items[id]      { activityId, name, typeKey, startedAtGMT, startedAtLocal,
- *                          localDate, selected, discipline, state, uploadId, workoutUuid,
- *                          diveCount, deepestDepthM, candidates, duplicate, error }
+ *   batch.items[id]      { activityId, name, typeKey, kind, startedAtGMT, startedAtLocal,
+ *                          localDate, selected, discipline, disciplineSource, planned,
+ *                          state, uploadId, workoutUuid, diveCount, deepestDepthM,
+ *                          candidates, duplicate, associationPending, error }
+ *                          — kind "depth" (Garmin freedive) or "pool" (Freediver app
+ *                          session; see pool-session.js). disciplineSource: "user" once
+ *                          picked here, "file" when read from Garmin's detail.
  *   run                  { phase, total, index, startedAt, finishedAt, stopRequested,
  *                          stopped, windowComplete, error, lease }
  *   run.lease            { token, workerId, startedAt, heartbeatAt } — see run-lease.js
  *   runCreatedWorkoutIds [uuid]  — workouts this run created; never counted as pre-existing
- *   syncedThrough        ISO instant — see KEYS below
+ *   syncedThrough        ISO instant — see KEYS below (syncedThroughApp: the same, for
+ *                          Freediver app sessions)
+ *   searchSource         "dives" | "app" — what the search screen looks for
  *   language             BCP-47 tag
  */
 
 import { claimable, leaseState } from "./run-lease.js";
+import { POOL_DISCIPLINES } from "./pool-session.js";
+import { SEARCH_SOURCE } from "./activity-type.js";
 
 export const KEYS = {
   connection: "connection",
@@ -37,6 +45,13 @@ export const KEYS = {
   runCreatedWorkoutIds: "runCreatedWorkoutIds",
   /** ISO instant: the end of the last window synced to completion. Where the next starts. */
   syncedThrough: "syncedThrough",
+  /**
+   * The same marker for Freediver app sessions. Separate because the two are searched
+   * separately: an app search covering a month says nothing about the Garmin dives in it.
+   */
+  syncedThroughApp: "syncedThroughApp",
+  /** Which source the search screen is set to (`SEARCH_SOURCE`). A preference, like language. */
+  searchSource: "searchSource",
   /**
    * Language for the names given to workouts this extension creates. A preference, not
    * account data — it deliberately survives disconnecting.
@@ -90,6 +105,8 @@ export async function readAll() {
     run: stored[KEYS.run] ?? null,
     runCreatedWorkoutIds: stored[KEYS.runCreatedWorkoutIds] ?? [],
     syncedThrough: stored[KEYS.syncedThrough] ?? null,
+    syncedThroughApp: stored[KEYS.syncedThroughApp] ?? null,
+    searchSource: searchSourceOf(stored[KEYS.searchSource]),
     language: stored[KEYS.language] ?? null,
   };
 }
@@ -247,17 +264,32 @@ export function setDiscipline({ activityId, discipline, applyToAll = false }) {
   return serialize(async () => {
     const batch = await read(KEYS.batch);
     if (!batch) return null;
+    // A pool discipline only fits a pool session and a depth one only a depth session, so
+    // "apply to all" means all of the same kind — never a static tag on a CWT dive.
+    const kind = POOL_DISCIPLINES.includes(discipline) ? "pool" : "depth";
     const targets = applyToAll ? Object.keys(batch.items) : [activityId];
     for (const id of targets) {
+      const item = batch.items[id];
       // A row already uploaded has had its discipline written to the server; changing the
       // label here would only make the popup disagree with the workout.
-      if (batch.items[id] && itemIsRetaggable(batch.items[id])) {
-        batch.items[id].discipline = discipline;
+      if (item && itemIsRetaggable(item) && (item.kind ?? "depth") === kind) {
+        item.discipline = discipline;
+        item.disciplineSource = "user";
       }
     }
     await write(KEYS.batch, batch);
     return discipline;
   });
+}
+
+/** A stored or requested search source, falling back to dives for anything unknown. */
+export function searchSourceOf(value) {
+  return value === SEARCH_SOURCE.app ? SEARCH_SOURCE.app : SEARCH_SOURCE.dives;
+}
+
+/** Where the backfill marker for one search source lives. */
+export function syncedThroughKey(source) {
+  return searchSourceOf(source) === SEARCH_SOURCE.app ? KEYS.syncedThroughApp : KEYS.syncedThrough;
 }
 
 /** Whether a session's discipline can still be changed — i.e. it has not gone up yet. */

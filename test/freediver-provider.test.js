@@ -92,3 +92,45 @@ test("poll surfaces a 404 (delivered, expired or bad token) as a ProviderError",
     return true;
   });
 });
+
+test("a plain import sends no query, a pool import associates on the fly", async () => {
+  const calls = mockFetch(() => ({ status: 201, body: { data: { uploadId: "u1" } } }));
+  const blob = new Blob([new Uint8Array([1, 2, 3])]);
+
+  await freediverProvider.api.importFit({ apiKey: "k" }, blob, "a.fit");
+  assert.equal(calls[0].url, `${base}/dives/import`);
+
+  await freediverProvider.api.importFit({ apiKey: "k" }, blob, "b.fit", {
+    createWorkout: true,
+    createWorkoutKind: "pool",
+    discipline: "static_apnea",
+  });
+  const url = new URL(calls[1].url);
+  assert.equal(url.pathname, "/dives/import");
+  assert.equal(url.searchParams.get("createWorkout"), "true");
+  assert.equal(url.searchParams.get("createWorkoutKind"), "pool");
+  assert.equal(url.searchParams.get("discipline"), "static_apnea");
+  assert.equal(calls[1].init.headers["x-api-key"], "k");
+});
+
+test("discipline_required comes back with its details", async () => {
+  mockFetch(() => ({
+    status: 400,
+    body: {
+      data: null,
+      error: {
+        message: "A discipline is required for this session",
+        details: { reason: "discipline_required", uploadId: "u9", kind: "pool" },
+      },
+    },
+  }));
+  await assert.rejects(
+    freediverProvider.api.importFit({ apiKey: "k" }, new Blob([]), "c.fit", { createWorkout: true }),
+    (error) => {
+      assert.equal(error.status, 400);
+      assert.equal(error.details.reason, "discipline_required");
+      assert.equal(error.details.uploadId, "u9");
+      return true;
+    },
+  );
+});
