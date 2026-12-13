@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Fit Sync",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Send your own Garmin Connect dive activities to your dive-log service as original FIT files.",
   "minimum_chrome_version": "111",
   "permissions": ["storage", "alarms"],
